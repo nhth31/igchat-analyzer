@@ -1,0 +1,1186 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import JSZip from 'jszip';
+import 'fake-indexeddb/auto';
+
+function localStamp(day, hour, minute = 0, second = 0) {
+  return new Date(2026, 2, day, hour, minute, second).getTime();
+}
+
+function message(day, hour, sender_name, content = '', minute = 0, second = 0) {
+  return { timestamp_ms: localStamp(day, hour, minute, second), sender_name, content };
+}
+
+const participants = [{ name: 'A' }, { name: 'B' }];
+
+async function makeArchive(addFiles) {
+  const zip = new JSZip();
+  await addFiles(zip);
+  return zip.generateAsync({ type: 'nodebuffer' });
+}
+
+async function deleteTestDatabase() {
+  // The app caches its IndexedDB connection, so close it before deleting.
+  const { closeDB } = await import('./src/services/db.js');
+  await closeDB();
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase('IgChatAnalyzerDB');
+    request.onsuccess = resolve;
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error('Test database deletion was blocked.'));
+  });
+}
+
+test('fixEncoding repairs Meta UTF-8 bytes serialized as Latin-1', async () => {
+  const { fixEncoding } = await import('./src/utils/encoding.js');
+  assert.equal(typeof fixEncoding, 'function');
+  assert.equal(fixEncoding('Ä\u0090Æ°á»\u009dng chÃ¢n trá»\u009di'), 'Đường chân trời');
+});
+
+test('fixEncoding leaves valid Vietnamese, Latin-1, and non-string input safe', async () => {
+  const { fixEncoding } = await import('./src/utils/encoding.js');
+  assert.equal(typeof fixEncoding, 'function');
+  assert.equal(fixEncoding('Đường chân trời — café 😊'), 'Đường chân trời — café 😊');
+  assert.equal(fixEncoding(null), '');
+});
+
+test('fixEncoding repairs mojibake embedded beside valid emoji', async () => {
+  const { fixEncoding } = await import('./src/utils/encoding.js');
+  assert.equal(typeof fixEncoding, 'function');
+  assert.equal(fixEncoding('Ä\u0090Æ°á»\u009dng chÃ¢n trá»\u009di 😊'), 'Đường chân trời 😊');
+});
+
+test('isReactionMessage recognizes Meta reaction notices but not ordinary text', async () => {
+  const { isReactionMessage } = await import('./src/utils/statsCalculator.js');
+  assert.equal(typeof isReactionMessage, 'function');
+  for (const content of [
+    'Reacted ❤️ to your message',
+    'Reacted to your message',
+    'Đã bày tỏ cảm xúc ❤️ về tin nhắn của bạn',
+    'Đã bày tỏ cảm xúc về tin nhắn của bạn',
+    'Đã phản ứng ❤️ với tin nhắn của bạn',
+    'Liked a message',
+    'Đã thích một tin nhắn',
+  ]) assert.equal(isReactionMessage({ content }), true, content);
+  assert.equal(isReactionMessage({ content: 'Chúc bạn một ngày vui' }), false);
+  assert.equal(isReactionMessage(null), false);
+});
+
+test('stats exclude reactions while keeping the source transcript untouched', async () => {
+  const { calculateConversationStats } = await import('./src/utils/statsCalculator.js');
+  assert.equal(typeof calculateConversationStats, 'function');
+  const messages = [
+    message(8, 9, 'A'),
+    message(8, 9, 'B', '', 1),
+    message(9, 10, 'A'),
+    message(10, 10, 'B'),
+    message(11, 10, 'A', 'Đã bày tỏ cảm xúc ❤️ về tin nhắn của bạn'),
+    message(12, 10, 'A'),
+  ];
+  const originalLength = messages.length;
+  const stats = calculateConversationStats(messages, participants);
+
+  assert.equal(stats.totalMessages, 5);
+  assert.equal(messages.length, originalLength);
+  assert.deepEqual(stats.messageRatio, { A: 60, B: 40 });
+  assert.equal(stats.avgMessagesPerDay, 1);
+  assert.equal(stats.maxStreak, 3);
+  assert.deepEqual(stats.hourlyDistribution.A, { nightOwl: 0, earlyBird: 3, afternoon: 0, evening: 0 });
+  assert.deepEqual(stats.hourlyDistribution.B, { nightOwl: 0, earlyBird: 2, afternoon: 0, evening: 0 });
+  assert.deepEqual(stats.timelineDaily.map(({ key, daily, cumulative }) => ({ key, daily, cumulative })), [
+    { key: '2026-03-08', daily: 2, cumulative: 2 },
+    { key: '2026-03-09', daily: 1, cumulative: 3 },
+    { key: '2026-03-10', daily: 1, cumulative: 4 },
+    { key: '2026-03-11', daily: 0, cumulative: 4 },
+    { key: '2026-03-12', daily: 1, cumulative: 5 },
+  ]);
+  assert.equal(stats.timelineDaily[3].daily, 0);
+  assert.equal(stats.timelineDaily[3].A, 0);
+  assert.equal(stats.timelineDaily[3].B, 0);
+  assert.equal(stats.timelineDaily[3].cumulative, 4);
+
+  assert.deepEqual(stats.timelineDailyActive.map(({ key, daily, cumulative }) => ({ key, daily, cumulative })), [
+    { key: '2026-03-08', daily: 2, cumulative: 2 },
+    { key: '2026-03-09', daily: 1, cumulative: 3 },
+    { key: '2026-03-10', daily: 1, cumulative: 4 },
+    { key: '2026-03-12', daily: 1, cumulative: 5 },
+  ]);
+  assert.equal(stats.timelineDaily[0].A, 1);
+  assert.equal(stats.timelineDaily[0].B, 1);
+});
+
+test('a one-day conversation uses one day as the average denominator', async () => {
+  const { calculateConversationStats } = await import('./src/utils/statsCalculator.js');
+  assert.equal(typeof calculateConversationStats, 'function');
+  const stats = calculateConversationStats([message(8, 8, 'A')], participants);
+  assert.equal(stats.avgMessagesPerDay, 1);
+  assert.equal(stats.maxStreak, 1);
+  assert.equal(stats.timelineDaily.length, 1);
+});
+
+test('average response time includes exactly 0 seconds and 8 hours', async () => {
+  const { calculateConversationStats } = await import('./src/utils/statsCalculator.js');
+  assert.equal(typeof calculateConversationStats, 'function');
+  const messages = [
+    message(8, 8, 'A'),
+    message(8, 8, 'B'),
+    message(8, 16, 'A'),
+  ];
+  assert.equal(calculateConversationStats(messages, participants).avgResponseMinutes, 240);
+});
+
+test('average response time is null if every sender change is outside the allowed range', async () => {
+  const { calculateConversationStats } = await import('./src/utils/statsCalculator.js');
+  assert.equal(typeof calculateConversationStats, 'function');
+  const messages = [
+    message(8, 8, 'A'),
+    // 8h 0m 1s later is outside the inclusive 8 hour window.
+    message(8, 16, 'B', '', 0, 1),
+    message(9, 6, 'A', '', 0, 10),
+  ];
+  assert.equal(calculateConversationStats(messages, participants).avgResponseMinutes, null);
+});
+
+test('word analysis omits system notices and Vietnamese stopwords', async () => {
+  const { isSystemMessageText, analyzeVocabulary } = await import('./src/utils/wordAnalysis.js');
+  assert.equal(typeof isSystemMessageText, 'function');
+  assert.equal(typeof analyzeVocabulary, 'function');
+  assert.equal(isSystemMessageText('Đã gửi một hình ảnh'), true);
+  assert.equal(isSystemMessageText('Sent an attachment'), true);
+  assert.equal(isSystemMessageText('Cuộc gọi video đã kết thúc'), true);
+  assert.equal(isSystemMessageText('This message was unsent'), true);
+  assert.equal(isSystemMessageText(''), true);
+  const result = analyzeVocabulary([
+    { content: 'Anh ơi mình và em nói hello hello' },
+    { content: 'café café café 😊😊' },
+    { content: 'Đã gửi một hình ảnh' },
+  ]);
+  assert.deepEqual(result.topWords, [
+    { term: 'café', count: 3 },
+    { term: 'hello', count: 2 },
+    { term: 'nói', count: 1 },
+  ]);
+  assert.deepEqual(result.topEmojis, [{ term: '😊', count: 2 }]);
+});
+
+test('parseMetaZip combines chunks, repairs fields, sorts messages, and resolves local media', async () => {
+  const { parseMetaZip } = await import('./src/utils/zipParser.js');
+  assert.equal(typeof parseMetaZip, 'function');
+  const folder = 'your_instagram_activity/messages/inbox/hoang_123';
+  const archive = await makeArchive(async (zip) => {
+    zip.file(`${folder}/message_1.json`, JSON.stringify({
+      title: 'Ä\u0090Æ°á»\u009dng chÃ¢n trá»\u009di',
+      participants: [{ name: 'Ä\u0090Æ°á»\u009dng' }, { name: 'Ngọc Anh' }],
+      thread_type: 'Regular',
+      messages: [{
+        sender_name: 'Ä\u0090Æ°á»\u009dng',
+        timestamp_ms: 300,
+        content: 'chÃ o 😊',
+        photos: [{ uri: 'photos/pic.jpg' }],
+      }],
+    }));
+    zip.file(`${folder}/message_2.json`, JSON.stringify({
+      participants: [{ name: 'Ä\u0090Æ°á»\u009dng' }, { name: 'Ngọc Anh' }],
+      messages: [{ sender_name: 'Ngọc Anh', timestamp_ms: 200 }],
+    }));
+    zip.file(`${folder}/photos/pic.jpg`, Uint8Array.from([1, 2, 3]));
+    zip.file('messages/inbox/other_456/message_1.json', JSON.stringify({
+      title: 'Other chat',
+      messages: [{ sender_name: 'Mai', timestamp_ms: 100, content: 'xin chào' }],
+    }));
+  });
+
+  const result = await parseMetaZip(archive);
+  assert.equal(result.errors.length, 0);
+  assert.deepEqual(result.conversations.map(({ id }) => id).sort(), ['hoang_123', 'other_456']);
+  const conversation = result.conversations.find(({ id }) => id === 'hoang_123');
+  assert.equal(conversation.title, 'Đường chân trời');
+  assert.equal(conversation.participants[0].name, 'Đường');
+  assert.deepEqual(conversation.messages.map(({ timestamp_ms }) => timestamp_ms), [200, 300]);
+  assert.equal(conversation.messages[1].sender_name, 'Đường');
+  assert.equal(conversation.messages[1].content, 'chào 😊');
+  assert.equal(conversation.messages[0].content, undefined);
+  assert.equal(result.media.length, 1);
+  assert.equal(result.media[0].conversationId, 'hoang_123');
+  assert.equal(result.media[0].path, 'photos/pic.jpg');
+  assert.equal(result.media[0].blob.size, 3);
+  assert.equal(result.media[0].mimeType, 'image/jpeg');
+});
+
+test('parseMetaZip reports malformed chunks and missing media but keeps valid messages', async () => {
+  const { parseMetaZip } = await import('./src/utils/zipParser.js');
+  assert.equal(typeof parseMetaZip, 'function');
+  const folder = 'messages/inbox/partial_1';
+  const archive = await makeArchive(async (zip) => {
+    zip.file(`${folder}/message_1.json`, JSON.stringify({
+      participants: [],
+      messages: [{ sender_name: 'A', timestamp_ms: 1, photos: [{ uri: 'photos/missing.jpg' }] }],
+    }));
+    zip.file(`${folder}/message_2.json`, '{not json');
+  });
+
+  const result = await parseMetaZip(archive);
+  assert.equal(result.conversations.length, 1);
+  assert.equal(result.conversations[0].messages.length, 1);
+  assert.equal(result.conversations[0].title, 'partial_1');
+  assert.equal(result.media.length, 0);
+  assert.equal(result.errors.some(({ path }) => path.endsWith('message_2.json')), true);
+  assert.equal(result.errors.some(({ path }) => path === 'photos/missing.jpg'), true);
+});
+
+test('parseMetaZip rejects bytes that are not a ZIP archive with a clear error', async () => {
+  const { parseMetaZip } = await import('./src/utils/zipParser.js');
+  assert.equal(typeof parseMetaZip, 'function');
+  await assert.rejects(() => parseMetaZip(new Uint8Array([1, 2, 3])), /ZIP/i);
+});
+
+test('parseMetaZipStream emits one conversation with bounded media batches', async () => {
+  const { parseMetaZipStream } = await import('./src/utils/zipParser.js');
+  assert.equal(typeof parseMetaZipStream, 'function');
+  const folder = 'messages/inbox/batched_1';
+  const archive = await makeArchive(async (zip) => {
+    zip.file(`${folder}/message_1.json`, JSON.stringify({
+      participants: [{ name: 'A' }],
+      messages: [1, 2, 3, 4, 5].map((index) => ({
+        sender_name: 'A',
+        timestamp_ms: index,
+        photos: [{ uri: `photos/p${index}.jpg` }],
+      })),
+    }));
+    for (let index = 1; index <= 5; index += 1) {
+      zip.file(`${folder}/photos/p${index}.jpg`, Uint8Array.from([index]));
+    }
+  });
+
+  const events = [];
+  const errors = [];
+  for await (const event of parseMetaZipStream(archive, { errors, mediaBatchSize: 2 })) {
+    events.push(event.type);
+    if (event.type === 'media') {
+      assert.equal(event.conversationId, 'batched_1');
+      assert.ok(event.media.length <= 2, 'media batches stay within the configured size');
+    }
+  }
+
+  assert.deepEqual(events, ['conversation', 'media', 'media', 'media', 'conversation-done']);
+  assert.equal(errors.length, 0);
+});
+
+test('parseMetaZipStream splits media batches by uncompressed byte budget', async () => {
+  const { parseMetaZipStream } = await import('./src/utils/zipParser.js');
+  const folder = 'messages/inbox/byte_budget';
+  const bytes = new Uint8Array(1024);
+  const archive = await makeArchive(async (zip) => {
+    zip.file(`${folder}/message_1.json`, JSON.stringify({
+      participants: [{ name: 'A' }],
+      messages: [1, 2, 3].map((index) => ({
+        sender_name: 'A',
+        timestamp_ms: index,
+        photos: [{ uri: `photos/big${index}.jpg` }],
+      })),
+    }));
+    for (let index = 1; index <= 3; index += 1) {
+      zip.file(`${folder}/photos/big${index}.jpg`, bytes);
+    }
+  });
+
+  const batches = [];
+  for await (const event of parseMetaZipStream(archive, { mediaBatchSize: 10, mediaBatchBytes: 1500 })) {
+    if (event.type === 'media') batches.push(event.media.length);
+  }
+
+  assert.deepEqual(batches, [1, 1, 1]);
+});
+
+test('streaming import persists messages and media for a real ZIP file', async () => {
+  await deleteTestDatabase();
+  const { importMetaZip } = await import('./src/utils/importFlow.js');
+  const { getMessages, getMedia } = await import('./src/services/db.js');
+  const summaryPhases = [];
+  const folder = 'messages/inbox/stream_chat';
+  const buffer = await makeArchive(async (zip) => {
+    zip.file(`${folder}/message_1.json`, JSON.stringify({
+      title: 'Stream chat',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        message(8, 8, 'A', 'First', 0, 0),
+        { ...message(8, 8, 'B', 'Photo', 1, 0), photos: [{ uri: 'photos/one.jpg' }] },
+      ],
+    }));
+    zip.file(`${folder}/photos/one.jpg`, Uint8Array.from([7, 8, 9]));
+  });
+
+  const summary = await importMetaZip(new File([buffer], 'stream.zip', { type: 'application/zip' }), {
+    onPhase: (phase) => summaryPhases.push(phase),
+  });
+  const stored = await getMessages('stream_chat');
+  const blob = await getMedia('stream_chat', 'photos/one.jpg');
+
+  assert.deepEqual(summaryPhases, ['reading', 'importing', 'done']);
+  assert.equal(summary.conversationsImported, 1);
+  assert.equal(summary.messagesImported, 2);
+  assert.equal(summary.mediaImported, 1);
+  assert.equal(stored.length, 2);
+  assert.equal(blob?.size, 3);
+  await deleteTestDatabase();
+});
+
+test('openDB creates the required stores and compound conversation-time index', async () => {
+  const { openDB } = await import('./src/services/db.js');
+  assert.equal(typeof openDB, 'function');
+  await deleteTestDatabase();
+  const db = await openDB();
+  assert.deepEqual([...db.objectStoreNames].sort(), ['conversations', 'media', 'messages']);
+  const conversationStore = db.transaction('conversations', 'readonly').objectStore('conversations');
+  const messageStore = db.transaction('messages', 'readonly').objectStore('messages');
+  const mediaStore = db.transaction('media', 'readonly').objectStore('media');
+  assert.deepEqual([...conversationStore.indexNames].sort(), ['lastSyncedAt', 'lastTimestamp', 'messageCount']);
+  assert.deepEqual([...messageStore.indexNames].sort(), ['conv_time', 'conversationId', 'timestamp_ms']);
+  assert.deepEqual([...mediaStore.indexNames].sort(), ['conversationId']);
+  const { closeDB } = await import('./src/services/db.js');
+  await closeDB();
+});
+
+test('generateMessageKey fingerprints the full message so same-ms messages stay distinct', async () => {
+  const { generateMessageKey } = await import('./src/services/db.js');
+  assert.equal(typeof generateMessageKey, 'function');
+
+  const base = { timestamp_ms: 1700, sender_name: '  A  ', content: 'abcdefghijklmnopqrstuvwxyz0123456789' };
+  assert.match(generateMessageKey('conv_123', base), /^conv_123_1700_A_[0-9a-f]{16}$/);
+  assert.equal(generateMessageKey('conv_123', base), generateMessageKey('conv_123', { ...base }));
+
+  // Content beyond the old 30-character prefix must still change the key.
+  assert.notEqual(
+    generateMessageKey('conv_123', base),
+    generateMessageKey('conv_123', { ...base, content: `${base.content.slice(0, 30)}DIFFERENT` }),
+  );
+  // Same millisecond and sender, different content: two distinct messages.
+  assert.notEqual(
+    generateMessageKey('conv_123', { timestamp_ms: 1700, sender_name: 'A', content: 'một' }),
+    generateMessageKey('conv_123', { timestamp_ms: 1700, sender_name: 'A', content: 'hai' }),
+  );
+  // Reactions are mutable and must not fork the identity of an old message.
+  assert.equal(
+    generateMessageKey('conv_123', base),
+    generateMessageKey('conv_123', { ...base, reactions: [{ reaction: '❤️', actor: 'B' }] }),
+  );
+  assert.equal(generateMessageKey('conv', { sender_name: 42, content: 17 }), generateMessageKey('conv', { timestamp_ms: 0 }));
+});
+
+test('opening a version 1 database migrates legacy message keys', async () => {
+  await deleteTestDatabase();
+
+  const legacyRows = [
+    { id: 'conv_1700_A_hello', conversationId: 'conv', timestamp_ms: 1700, sender_name: 'A', content: 'hello' },
+    { id: 'conv_1700_A_hello', conversationId: 'conv', timestamp_ms: 1700, sender_name: 'A', content: 'hello there, a much longer text' },
+  ].map((row, index) => ({ ...row, id: `${row.id}_${index}` }));
+
+  await new Promise((resolve, reject) => {
+    const request = indexedDB.open('IgChatAnalyzerDB', 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      const conversations = db.createObjectStore('conversations', { keyPath: 'id' });
+      conversations.createIndex('lastTimestamp', 'lastTimestamp');
+      conversations.createIndex('lastSyncedAt', 'lastSyncedAt');
+      conversations.createIndex('messageCount', 'messageCount');
+      const messages = db.createObjectStore('messages', { keyPath: 'id' });
+      messages.createIndex('conversationId', 'conversationId');
+      messages.createIndex('timestamp_ms', 'timestamp_ms');
+      messages.createIndex('conv_time', ['conversationId', 'timestamp_ms']);
+      const media = db.createObjectStore('media', { keyPath: 'id' });
+      media.createIndex('conversationId', 'conversationId');
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      const transaction = db.transaction('messages', 'readwrite');
+      for (const row of legacyRows) transaction.objectStore('messages').put(row);
+      transaction.oncomplete = () => { db.close(); resolve(); };
+      transaction.onerror = () => reject(transaction.error);
+    };
+    request.onerror = () => reject(request.error);
+  });
+
+  const { openDB, getMessages, closeDB } = await import('./src/services/db.js');
+  assert.equal(typeof openDB, 'function');
+  const stored = await getMessages('conv');
+
+  assert.equal(stored.length, 2);
+  assert.deepEqual(stored.map((row) => row.content).sort(), ['hello', 'hello there, a much longer text']);
+  for (const row of stored) {
+    assert.match(row.id, /^conv_1700_A_[0-9a-f]{16}$/);
+    assert.equal(row.conversationId, 'conv');
+  }
+  assert.notEqual(stored[0].id, stored[1].id);
+  await closeDB();
+  await deleteTestDatabase();
+});
+
+test('imports are idempotent and ordered message and media reads return stored data', async () => {
+  const { importConversations, getConversations, getMessages, getMedia } = await import('./src/services/db.js');
+  assert.equal(typeof importConversations, 'function');
+  assert.equal(typeof getConversations, 'function');
+  assert.equal(typeof getMessages, 'function');
+  assert.equal(typeof getMedia, 'function');
+  await deleteTestDatabase();
+  const imported = {
+    errors: [],
+    conversations: [{
+      id: 'chat_a', folderName: 'chat_a', title: 'A and B', participants,
+      messages: [message(8, 9, 'A', 'later'), message(8, 8, 'B', 'earlier')],
+      sourcePath: 'messages/inbox/chat_a', messageCount: 2, lastTimestamp: localStamp(8, 9),
+      lastSyncedAt: null, source: 'zip',
+    }],
+    media: [{
+      conversationId: 'chat_a', path: 'photos/one.jpg',
+      blob: new Blob([Uint8Array.from([4, 5])], { type: 'image/jpeg' }), mimeType: 'image/jpeg',
+    }],
+  };
+
+  const first = await importConversations(imported);
+  const second = await importConversations(imported);
+  const stored = await getMessages('chat_a');
+  const conversationList = await getConversations();
+  const media = await getMedia('chat_a', 'photos/one.jpg');
+
+  assert.equal(first.messagesImported, 2);
+  assert.equal(second.messagesImported, 0);
+  assert.equal(second.duplicates, 2);
+  assert.equal(stored.length, 2);
+  assert.deepEqual(stored.map(({ content }) => content), ['earlier', 'later']);
+  assert.equal(conversationList[0].lastSyncedAt, null);
+  assert.equal(conversationList[0].messageCount, 2);
+  assert.equal(Object.hasOwn(conversationList[0], 'messages'), false, 'conversation metadata should not duplicate the transcript');
+  assert.equal(media.size, 2);
+  assert.equal(media.type, 'image/jpeg');
+});
+
+test('batched media reads and data lifecycle helpers clean up local data', async () => {
+  const {
+    importConversations, getConversations, getMessages, getMediaMany,
+    deleteConversation, clearAllData, getStorageInfo,
+  } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const imported = {
+    errors: [],
+    conversations: ['chat_one', 'chat_two'].map((id) => ({
+      id, folderName: id, title: id, participants,
+      messages: [message(8, 8, 'A', `${id} message`)],
+      sourcePath: `messages/inbox/${id}`, messageCount: 1, lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null, source: 'zip',
+    })),
+    media: [
+      { conversationId: 'chat_one', path: 'photos/one.jpg', blob: new Blob(['a']), mimeType: 'image/jpeg' },
+      { conversationId: 'chat_one', path: 'photos/two.jpg', blob: new Blob(['b']), mimeType: 'image/jpeg' },
+    ],
+  };
+  await importConversations(imported);
+
+  const many = await getMediaMany('chat_one', ['photos/one.jpg', 'photos/two.jpg', 'photos/missing.jpg', 'photos/one.jpg']);
+  assert.deepEqual([...many.keys()].sort(), ['photos/one.jpg', 'photos/two.jpg']);
+  assert.equal(await many.get('photos/one.jpg').text(), 'a');
+  assert.equal((await getMediaMany('chat_one', [])).size, 0);
+
+  const removed = await deleteConversation('chat_one');
+  assert.equal(removed.messages, 1);
+  assert.equal(removed.media, 2);
+  assert.deepEqual((await getConversations()).map(({ id }) => id), ['chat_two']);
+  assert.equal((await getMessages('chat_one')).length, 0);
+  assert.equal((await getMediaMany('chat_one', ['photos/one.jpg'])).size, 0);
+
+  assert.equal(typeof getStorageInfo, 'function');
+  await clearAllData();
+  assert.equal((await getConversations()).length, 0);
+  assert.equal((await getMessages('chat_two')).length, 0);
+  await deleteTestDatabase();
+});
+
+test('ZIP-only and recent sync timestamps produce the supplied status labels', async () => {
+  const { getSyncStatusMeta } = await import('./src/services/db.js');
+  assert.equal(typeof getSyncStatusMeta, 'function');
+  const now = Date.UTC(2026, 2, 12, 12);
+  assert.deepEqual(getSyncStatusMeta({ lastSyncedAt: null }, now), {
+    status: 'never', label: 'Chưa đồng bộ qua Extension (Dữ liệu từ ZIP)',
+  });
+  assert.deepEqual(getSyncStatusMeta({ lastSyncedAt: now - 60_000 }, now), {
+    status: 'synced', label: 'Đồng bộ: 1 phút trước',
+  });
+  assert.deepEqual(getSyncStatusMeta({ lastSyncedAt: now - 2 * 86_400_000 }, now), {
+    status: 'pending', label: 'Cần đồng bộ mới • Lần cuối: 2 ngày trước',
+  });
+});
+
+test('a failed conversation metadata write does not remove an earlier import', async () => {
+  const { importConversations, getConversations, getMessages } = await import('./src/services/db.js');
+  assert.equal(typeof importConversations, 'function');
+  await deleteTestDatabase();
+  const baseConversation = {
+    id: 'safe_chat', folderName: 'safe_chat', title: 'Saved title', participants: [],
+    messages: [message(8, 8, 'A', 'saved')], sourcePath: 'messages/inbox/safe_chat',
+    messageCount: 1, lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+  };
+  await importConversations({ conversations: [baseConversation], media: [], errors: [] });
+  const invalidConversation = {
+    ...baseConversation,
+    title: () => 'not cloneable',
+    messages: [message(8, 9, 'A', 'new')],
+  };
+  const result = await importConversations({ conversations: [invalidConversation], media: [], errors: [] });
+  const conversations = await getConversations();
+  const messages = await getMessages('safe_chat');
+
+  assert.equal(result.failed, 1);
+  assert.equal(conversations.find(({ id }) => id === 'safe_chat').title, 'Saved title');
+  assert.equal(messages.some(({ content }) => content === 'saved'), true);
+});
+
+test('an aborted message transaction does not report uncommitted imports', async () => {
+  const { importConversations, openDB } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+  const db = await openDB();
+  const storePrototype = Object.getPrototypeOf(db.transaction('messages', 'readonly').objectStore('messages'));
+
+  const originalPut = storePrototype.put;
+  storePrototype.put = function abortNewMessage(value, ...args) {
+    const request = originalPut.call(this, value, ...args);
+    if (value?.content === 'new') this.transaction.abort();
+    return request;
+  };
+
+  try {
+    const result = await importConversations({
+      conversations: [{
+        id: 'aborted_chat', title: 'Aborted chat', participants,
+        messages: [message(8, 8, 'A', 'new')], messageCount: 1,
+      }],
+      media: [], errors: [],
+    });
+
+    assert.equal(result.failed, 1);
+    assert.equal(result.messagesImported, 0);
+  } finally {
+    storePrototype.put = originalPut;
+    await deleteTestDatabase();
+  }
+});
+
+test('import flow accepts case-insensitive ZIP extensions and rejects other files before parsing', async () => {
+  const { importMetaZip } = await import('./src/utils/importFlow.js');
+  const phases = [];
+  let parseCalls = 0;
+  const dependencies = {
+    parse: async () => { parseCalls += 1; return { conversations: [], media: [], errors: [] }; },
+    persist: async () => ({ conversationsImported: 0, duplicates: 0, failed: 0, errors: [] }),
+    onPhase: (phase) => phases.push(phase),
+  };
+
+  await assert.rejects(importMetaZip({ name: 'messages.json' }, dependencies), /Choose a ZIP/);
+  assert.equal(parseCalls, 0);
+  const result = await importMetaZip({ name: 'MESSAGES.ZIP' }, dependencies);
+  assert.equal(parseCalls, 1);
+  assert.deepEqual(phases, ['reading', 'saving', 'done']);
+  assert.equal(result.conversationsImported, 0);
+});
+
+test('import flow keeps parsed file errors alongside persistence results', async () => {
+  const { importMetaZip } = await import('./src/utils/importFlow.js');
+  const result = await importMetaZip({ name: 'archive.zip' }, {
+    parse: async () => ({ conversations: [{ id: 'chat' }], media: [], errors: [{ path: 'broken.json', category: 'json' }] }),
+    persist: async (parsed) => ({ conversationsImported: parsed.conversations.length, duplicates: 0, failed: 0, errors: parsed.errors }),
+  });
+  assert.equal(result.conversationsImported, 1);
+  assert.deepEqual(result.errors.map(({ path }) => path), ['broken.json']);
+});
+
+test('a real ZIP file flows through parsing into local IndexedDB', async () => {
+  await deleteTestDatabase();
+  const { importMetaZip } = await import('./src/utils/importFlow.js');
+  const { getConversations, getMessages } = await import('./src/services/db.js');
+  const buffer = await makeArchive((zip) => {
+    zip.file('messages/inbox/integration_chat/message_1.json', JSON.stringify({
+      title: 'Integration chat', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [message(8, 8, 'A', 'First'), message(8, 8, 'B', 'Second', 2)],
+    }));
+  });
+  const file = new File([buffer], 'integration.zip', { type: 'application/zip' });
+  const summary = await importMetaZip(file);
+  const conversations = await getConversations();
+  const storedMessages = await getMessages('integration_chat');
+
+  assert.equal(summary.conversationsImported, 1);
+  assert.equal(summary.messagesImported, 2);
+  assert.equal(conversations[0].title, 'Integration chat');
+  assert.equal(storedMessages.length, 2);
+  assert.deepEqual(storedMessages.map(({ content }) => content), ['First', 'Second']);
+  await deleteTestDatabase();
+});
+
+test('transcript search matches message text and sender while leaving reactions searchable', async () => {
+  const { searchTranscript } = await import('./src/utils/transcriptSearch.js');
+  const messages = [
+    { id: '1', sender_name: 'Mai', content: 'Chúc mừng sinh nhật nhé' },
+    { id: '2', sender_name: 'An', content: 'Reacted ❤️ to your message' },
+    { id: '3', sender_name: 'Mai', content: 'Mai gửi ảnh' },
+  ];
+  assert.deepEqual(searchTranscript(messages, '  SINH NHẬT  ').map(({ id }) => id), ['1']);
+  assert.deepEqual(searchTranscript(messages, 'mai').map(({ id }) => id), ['1', '3']);
+  assert.deepEqual(searchTranscript(messages, 'reacted').map(({ id }) => id), ['2']);
+  assert.deepEqual(searchTranscript(messages, '   '), []);
+});
+
+test('large transcript windows stay bounded and include the requested message', async () => {
+  const { initialTranscriptWindow, transcriptWindow } = await import('./src/utils/transcriptSearch.js');
+  assert.deepEqual(initialTranscriptWindow(1200, 400), { start: 800, end: 1200 });
+  const window = transcriptWindow(1200, 377, 400);
+  assert.deepEqual(window, { start: 177, end: 577 });
+  assert.ok(window.start <= 377 && window.end > 377);
+  assert.ok(window.end - window.start <= 400);
+});
+
+test('calculateConversationStats computes per-participant stats, fastest responder, and streak range', async () => {
+  const { calculateConversationStats } = await import('./src/utils/statsCalculator.js');
+  // Day 8: A at 10:00:00, B replies at 10:05:00 (5 mins = 300s).
+  // Day 8: B at 11:00:00, A replies at 11:15:00 (15 mins = 900s).
+  // Day 9: A at 09:00:00, B replies at 09:01:00 (1 min = 60s).
+  // Day 10: B at 12:00:00, A replies at 12:09:00 (9 mins = 540s).
+  const messages = [
+    message(8, 10, 'A', 'Hello B', 0, 0),
+    message(8, 10, 'B', 'Hi A', 5, 0),
+    message(8, 11, 'B', 'Are you there?', 0, 0),
+    message(8, 11, 'A', 'Yes I am', 15, 0),
+    message(9, 9, 'A', 'Good morning', 0, 0),
+    message(9, 9, 'B', 'Morning!', 1, 0),
+    message(10, 12, 'B', 'Lunch?', 0, 0),
+    message(10, 12, 'A', 'Sure', 9, 0),
+  ];
+  const stats = calculateConversationStats(messages, [{ name: 'A' }, { name: 'B' }]);
+
+  assert.equal(stats.totalMessages, 8);
+  assert.equal(stats.participantStats['A'].messageCount, 4);
+  assert.equal(stats.participantStats['B'].messageCount, 4);
+  assert.equal(stats.participantStats['A'].messageRatio, 50);
+  assert.equal(stats.participantStats['B'].messageRatio, 50);
+
+  // B's responses: 5 mins, 1 min -> avg 3 mins
+  assert.equal(stats.participantStats['B'].avgResponseMinutes, 3);
+  assert.equal(stats.participantStats['B'].responseCount, 2);
+
+  // A's responses: 15 mins, 9 mins -> avg 12 mins
+  assert.equal(stats.participantStats['A'].avgResponseMinutes, 12);
+  assert.equal(stats.participantStats['A'].responseCount, 2);
+
+  // Overall average: (5 + 15 + 1 + 9) / 4 = 7.5 mins (hỗ trợ 1 chữ số thập phân)
+  assert.equal(stats.avgResponseMinutes, 7.5);
+
+  // B is faster than A
+  assert.equal(stats.fastestResponder, 'B');
+
+  // Streak: Day 8, 9, 10 is 3 consecutive days
+  assert.equal(stats.maxStreak, 3);
+  assert.ok(stats.maxStreakRange);
+  assert.equal(stats.maxStreakRange.startDate, '08/03/2026');
+  assert.equal(stats.maxStreakRange.endDate, '10/03/2026');
+});
+
+test('calculateConversationStats computes initiator after 3am, peak day, and word statistics', async () => {
+  const { calculateConversationStats } = await import('./src/utils/statsCalculator.js');
+
+  const messages = [
+    // Ngày chu kỳ 1 (Day 8):
+    message(8, 2, 'A', 'Thức khuya nè bạn ơi'), // 2:00 AM -> thuộc cycle ngày 7
+    message(8, 7, 'B', 'Chào buổi sáng bạn'), // 7:00 AM -> tin đầu tiên sau 3:00 AM của cycle ngày 8 -> B mở lời
+    message(8, 7, 'A', 'Oke nha', 0, 5), // 5 giây sau -> response hợp lệ (0s - 8h) cho A!
+    message(8, 12, 'B', 'Trưa nay ăn gì thế bạn ơi'),
+    // Ngày chu kỳ 2 (Day 9):
+    message(9, 8, 'A', 'Hôm nay đi cà phê không'), // 8:00 AM -> tin đầu tiên sau 3:00 AM của cycle ngày 9 -> A mở lời
+    message(9, 8, 'B', 'Đi luôn', 1, 0),
+  ];
+
+  const stats = calculateConversationStats(messages, [{ name: 'A' }, { name: 'B' }]);
+
+  // 1. Initiator stats: 2 chu kỳ (ngày 7 do tin 2am của A mở lời, ngày 8 B mở lời, ngày 9 A mở lời)
+  assert.ok(stats.initiatorStats);
+  assert.equal(stats.initiatorStats.totalSessions, 3);
+  assert.equal(stats.participantStats['A'].initiatorCount, 2);
+  assert.equal(stats.participantStats['B'].initiatorCount, 1);
+  assert.equal(stats.initiatorStats.topInitiator, 'A');
+
+  // 2. Peak day: Day 8 has 4 messages, Day 9 has 2 messages
+  assert.ok(stats.peakDay);
+  assert.equal(stats.peakDay.messageCount, 4);
+  assert.equal(stats.peakDay.date, '08/03/2026');
+
+  // 3. Word statistics:
+  assert.ok(stats.totalWords > 0);
+  assert.ok(stats.participantStats['A'].totalWords > 0);
+  assert.ok(stats.participantStats['B'].totalWords > 0);
+  assert.ok(stats.participantStats['A'].avgWordsPerMessage > 0);
+
+  // 4. Fast response: 5 seconds response from A is counted
+  assert.ok(stats.participantStats['A'].responseCount >= 1);
+});
+
+test('searchTranscript supports advance options: exactWord, caseSensitive, sender, hasMediaOnly', async () => {
+  const { searchTranscript } = await import('./src/utils/transcriptSearch.js');
+
+  const messages = [
+    { sender_name: 'Minh', content: 'oke bạn nhé!' },
+    { sender_name: 'Linh', content: 'cười vỡ bụng, joke này hay thật' },
+    { sender_name: 'Minh', content: 'Hà Nội mùa này đẹp lắm' },
+    { sender_name: 'Linh', content: 'hà nội hôm nay se lạnh', photos: [{ uri: 'photo1.jpg' }] },
+  ];
+
+  // 1. Contains vs Exact word
+  const containsOke = searchTranscript(messages, 'oke', { matchMode: 'contains' });
+  assert.equal(containsOke.length, 2); // 'oke bạn nhé!' và 'joke này hay thật'
+
+  const exactOke = searchTranscript(messages, 'oke', { matchMode: 'exactWord' });
+  assert.equal(exactOke.length, 1);
+  assert.equal(exactOke[0].content, 'oke bạn nhé!');
+
+  // 2. Case sensitive
+  const caseInsensitive = searchTranscript(messages, 'Hà Nội', { caseSensitive: false });
+  assert.equal(caseInsensitive.length, 2);
+
+  const caseSensitive = searchTranscript(messages, 'Hà Nội', { caseSensitive: true });
+  assert.equal(caseSensitive.length, 1);
+  assert.equal(caseSensitive[0].content, 'Hà Nội mùa này đẹp lắm');
+
+  // 3. Filter by sender
+  const senderMinh = searchTranscript(messages, '', { sender: 'Minh' });
+  assert.equal(senderMinh.length, 2);
+
+  // 4. Filter by media attachments
+  const mediaOnly = searchTranscript(messages, '', { hasMediaOnly: true });
+  assert.equal(mediaOnly.length, 1);
+  assert.equal(mediaOnly[0].sender_name, 'Linh');
+
+  // 5. Exact word with emoticons/symbols (e.g. ':)')
+  const emoticonMessages = [
+    { content: ';)))) ok' },
+    { content: ':))) uh' },
+    { content: 'vậy hả :)' },
+    { content: ':) ok' },
+    { content: ':)' },
+    { content: ':)))))) thật luôn hả' },
+  ];
+  const exactSmile = searchTranscript(emoticonMessages, ':)', { matchMode: 'exactWord' });
+  assert.deepEqual(exactSmile.map((m) => m.content), [
+    'vậy hả :)',
+    ':) ok',
+    ':)',
+  ]);
+});
+
+test('calculateConversationStats fills all zero-message days between first and last active day', async () => {
+  const { calculateConversationStats } = await import('./src/utils/statsCalculator.js');
+  // First day: March 1, Peak day: March 3 (3 messages), Last day: March 5
+  // March 2 and March 4 have 0 messages
+  const msgs = [
+    message(1, 10, 'A', 'hello'),
+    message(3, 10, 'B', 'msg 1'),
+    message(3, 11, 'B', 'msg 2'),
+    message(3, 12, 'A', 'msg 3'),
+    message(5, 15, 'A', 'last msg'),
+  ];
+  const stats = calculateConversationStats(msgs, [{ name: 'A' }, { name: 'B' }]);
+
+  // Peak day is March 3
+  assert.equal(stats.peakDay.key, '2026-03-03');
+  assert.equal(stats.peakDay.messageCount, 3);
+
+  // Timeline spans from 2026-03-01 to 2026-03-05 (5 continuous days)
+  assert.equal(stats.timelineDaily.length, 5);
+  assert.deepEqual(stats.timelineDaily.map((d) => d.key), [
+    '2026-03-01',
+    '2026-03-02',
+    '2026-03-03',
+    '2026-03-04',
+    '2026-03-05',
+  ]);
+
+  // Days 2 and 4 have 0 messages
+  assert.equal(stats.timelineDaily[1].daily, 0);
+  assert.equal(stats.timelineDaily[1].cumulative, 1);
+  assert.equal(stats.timelineDaily[1].A, 0);
+  assert.equal(stats.timelineDaily[1].B, 0);
+
+  assert.equal(stats.timelineDaily[3].daily, 0);
+  assert.equal(stats.timelineDaily[3].cumulative, 4);
+
+  // Active days list has only 3 days
+  assert.equal(stats.timelineDailyActive.length, 3);
+  assert.deepEqual(stats.timelineDailyActive.map((d) => d.key), [
+    '2026-03-01',
+    '2026-03-03',
+    '2026-03-05',
+  ]);
+});
+
+test('extractMediaItems properly extracts all attachment kinds and metadata', async () => {
+  const { extractMediaItems } = await import('./src/utils/mediaExtractor.js');
+
+  const ts = new Date(2026, 4, 15, 14, 30).getTime(); // 15/05/2026 14:30
+  const sampleMessages = [
+    {
+      timestamp_ms: ts,
+      sender_name: 'Minh',
+      photos: [{ uri: 'your_instagram_activity/messages/inbox/minh_123/photos/sunset.jpg' }],
+      videos: [{ uri: 'your_instagram_activity/messages/inbox/minh_123/videos/trip.mp4' }],
+    },
+    {
+      timestamp_ms: ts + 3600000,
+      sender_name: 'Linh',
+      audio_files: [{ uri: 'your_instagram_activity/messages/inbox/minh_123/audio/voice.mp3' }],
+      files: [{ uri: 'your_instagram_activity/messages/inbox/minh_123/files/report.pdf' }],
+    },
+    {
+      timestamp_ms: ts + 7200000,
+      sender_name: 'Minh',
+      content: 'Chỉ là tin nhắn chữ bình thường',
+    },
+  ];
+
+  const extracted = extractMediaItems(sampleMessages);
+  assert.equal(extracted.length, 4);
+
+  // Check kinds
+  assert.equal(extracted[0].kind, 'image');
+  assert.equal(extracted[0].name, 'sunset.jpg');
+  assert.equal(extracted[0].senderName, 'Minh');
+  assert.equal(extracted[0].dayKey, '2026-05-15');
+
+  assert.equal(extracted[1].kind, 'video');
+  assert.equal(extracted[1].name, 'trip.mp4');
+
+  assert.equal(extracted[2].kind, 'audio');
+  assert.equal(extracted[2].name, 'voice.mp3');
+  assert.equal(extracted[2].senderName, 'Linh');
+
+  assert.equal(extracted[3].kind, 'file');
+  assert.equal(extracted[3].name, 'report.pdf');
+});
+
+test('buildMemoriesCalendar generates descending monthly grids with Monday offset and streak tags', async () => {
+  const { buildMemoriesCalendar } = await import('./src/utils/mediaExtractor.js');
+
+  // Create messages spanning across May 2026 and June 2026
+  const may10 = new Date(2026, 4, 10, 10, 0).getTime();
+  const june5 = new Date(2026, 5, 5, 12, 0).getTime();
+
+  const msgs = [
+    {
+      timestamp_ms: may10,
+      sender_name: 'Minh',
+      photos: [{ uri: 'photo_may10.jpg' }],
+    },
+    {
+      timestamp_ms: june5,
+      sender_name: 'Linh',
+      photos: [{ uri: 'photo_june5_1.jpg' }, { uri: 'photo_june5_2.jpg' }],
+    },
+  ];
+
+  const streakRange = { startKey: '2026-05-08', endKey: '2026-05-12' };
+  const calendar = buildMemoriesCalendar(msgs, streakRange);
+
+  assert.equal(calendar.totalMedia, 3);
+  assert.equal(calendar.totalMediaDays, 2);
+
+  // Months are ordered newest first: June 2026 then May 2026
+  assert.equal(calendar.months.length, 2);
+  assert.equal(calendar.months[0].monthKey, '2026-06');
+  assert.equal(calendar.months[0].mediaCount, 2);
+  assert.equal(calendar.months[1].monthKey, '2026-05');
+  assert.equal(calendar.months[1].mediaCount, 1);
+
+  // Verify June 2026 first day offset (June 1, 2026 was a Monday -> 0 empty slots)
+  const juneFirstEmptySlots = calendar.months[0].days.filter((d) => d.type === 'empty').length;
+  const june1Day = new Date(2026, 5, 1).getDay(); // 1 = Monday
+  const expectedJuneOffset = (june1Day + 6) % 7;
+  assert.equal(juneFirstEmptySlots, expectedJuneOffset);
+
+  // Verify streak flag on May 10 (inside streak range 2026-05-08 to 2026-05-12)
+  const mayDays = calendar.months[1].days.filter((d) => d.type === 'day');
+  const may10Cell = mayDays.find((d) => d.dayKey === '2026-05-10');
+  assert.ok(may10Cell);
+  assert.equal(may10Cell.hasMedia, true);
+  assert.equal(may10Cell.isStreak, true);
+  assert.equal(may10Cell.mediaCount, 1);
+
+  // June 5 is outside the streak range
+  const juneDays = calendar.months[0].days.filter((d) => d.type === 'day');
+  const june5Cell = juneDays.find((d) => d.dayKey === '2026-06-05');
+  assert.ok(june5Cell);
+  assert.equal(june5Cell.hasMedia, true);
+  assert.equal(june5Cell.isStreak, false);
+  assert.equal(june5Cell.mediaCount, 2);
+});
+
+test('buildMemoriesCalendar handles massive message counts without stack overflow or blank-out', async () => {
+  const { buildMemoriesCalendar } = await import('./src/utils/mediaExtractor.js');
+
+  // 150,000 messages (would previously crash with RangeError: Maximum call stack size exceeded)
+  const hugeMsgs = Array.from({ length: 150000 }, (_, i) => ({
+    timestamp_ms: 1700000000000 + i * 1000,
+    content: `Tin nhắn thứ ${i}`,
+  }));
+
+  // Pure text chat
+  const emptyRes = buildMemoriesCalendar(hugeMsgs);
+  assert.equal(emptyRes.totalMedia, 0);
+  assert.equal(emptyRes.months.length, 0);
+
+  // Add 3 media items across 2 different months
+  const tsMay = new Date(2026, 4, 15, 12, 0).getTime();
+  const tsJune = new Date(2026, 5, 20, 15, 0).getTime();
+  hugeMsgs[10].timestamp_ms = tsMay;
+  hugeMsgs[10].photos = [{ uri: 'photo_may.jpg' }];
+
+  hugeMsgs[50000].timestamp_ms = tsJune;
+  hugeMsgs[50000].videos = [{ uri: 'video_june.mp4' }];
+
+  hugeMsgs[120000].timestamp_ms = tsJune + 3600000;
+  hugeMsgs[120000].photos = [{ uri: 'photo_june_2.jpg' }];
+
+  const res = buildMemoriesCalendar(hugeMsgs);
+  assert.equal(res.totalMedia, 3);
+  assert.equal(res.totalMediaDays, 2);
+  assert.equal(res.months.length, 2);
+  assert.equal(res.months[0].monthKey, '2026-06');
+  assert.equal(res.months[0].mediaCount, 2);
+  assert.equal(res.months[1].monthKey, '2026-05');
+  assert.equal(res.months[1].mediaCount, 1);
+});
+
+test('extractMediaItems preserves messageId linking each attachment to its parent message', async () => {
+  const { extractMediaItems } = await import('./src/utils/mediaExtractor.js');
+
+  const messages = [
+    {
+      id: 'custom_msg_id_101',
+      timestamp_ms: 1700000000000,
+      sender_name: 'Minh',
+      photos: [{ uri: 'photos/vacation.jpg' }],
+    },
+    {
+      timestamp_ms: 1700000001000,
+      sender_name: 'Lan',
+      content: 'Chỉ có văn bản',
+    },
+    {
+      // No explicit id: should fallback to `${rawTimestamp}-${index}`
+      timestamp_ms: 1700000002000,
+      sender_name: 'Minh',
+      videos: [{ uri: 'videos/sunset.mp4' }],
+      audio_files: [{ uri: 'audio/voice.mp3' }],
+    },
+  ];
+
+  const items = extractMediaItems(messages);
+  assert.equal(items.length, 3);
+
+  // Item 1 inherits explicit message.id
+  assert.equal(items[0].messageId, 'custom_msg_id_101');
+  assert.equal(items[0].name, 'vacation.jpg');
+  assert.equal(items[0].kind, 'image');
+
+  // Item 2 & 3 inherit the fallback index key
+  assert.equal(items[1].messageId, '1700000002000-2');
+  assert.equal(items[1].kind, 'video');
+
+  assert.equal(items[2].messageId, '1700000002000-2');
+  assert.equal(items[2].kind, 'audio');
+});
+
+test('conversation sorting properly sorts by recent and messageCount descending', async () => {
+  const sampleConversations = [
+    { id: '1', title: 'Nhóm Bạn Thân', lastTimestamp: 1000, messageCount: 500 },
+    { id: '2', title: 'Gia Đình', lastTimestamp: 3000, messageCount: 150 },
+    { id: '3', title: 'Công Việc', lastTimestamp: 2000, messageCount: 800 },
+    { id: '4', title: 'Không Hoạt Động', lastTimestamp: null, messageCount: 0 },
+  ];
+
+  // Sort by recent: lastTimestamp descending
+  const byRecent = [...sampleConversations].sort((a, b) => {
+    const timeDiff = (b.lastTimestamp || 0) - (a.lastTimestamp || 0);
+    if (timeDiff !== 0) return timeDiff;
+    const countDiff = (b.messageCount || 0) - (a.messageCount || 0);
+    if (countDiff !== 0) return countDiff;
+    return String(a.title || '').localeCompare(String(b.title || ''), 'vi');
+  });
+
+  assert.deepEqual(byRecent.map((c) => c.id), ['2', '3', '1', '4']);
+
+  // Sort by count: messageCount descending
+  const byCount = [...sampleConversations].sort((a, b) => {
+    const diff = (b.messageCount || 0) - (a.messageCount || 0);
+    if (diff !== 0) return diff;
+    const timeDiff = (b.lastTimestamp || 0) - (a.lastTimestamp || 0);
+    if (timeDiff !== 0) return timeDiff;
+    return String(a.title || '').localeCompare(String(b.title || ''), 'vi');
+  });
+
+  assert.deepEqual(byCount.map((c) => c.id), ['3', '1', '2', '4']);
+});
+
+test('transcript window correctly bounds around target initial message for jump-to-message', async () => {
+  const { transcriptWindow } = await import('./src/utils/transcriptSearch.js');
+
+  const totalMessages = 1000;
+  const targetIndex = 540;
+  const pageSize = 400;
+
+  const window = transcriptWindow(totalMessages, targetIndex, pageSize);
+
+  assert.ok(targetIndex >= window.start);
+  assert.ok(targetIndex < window.end);
+  assert.equal(window.end - window.start, pageSize);
+  assert.equal(window.start, 340);
+  assert.equal(window.end, 740);
+});
+
+test('parseMetaZip resolves sticker_reaction media across activity photos and wrapper folders', async () => {
+  const { parseMetaZip } = await import('./src/utils/zipParser.js');
+  const archive = await makeArchive(async (zip) => {
+    zip.file('backup_root/your_instagram_activity/messages/inbox/chat_1/message_1.json', JSON.stringify({
+      title: 'Sticker Chat',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        {
+          sender_name: 'A',
+          timestamp_ms: 1000,
+          content: 'hi',
+          reactions: [
+            {
+              reaction: '',
+              sticker_reaction: { uri: 'your_instagram_activity/messages/photos/sticker_1.webp' },
+              actor: 'B',
+              timestamp: 1784820895,
+            },
+            {
+              reaction: '❤️',
+              actor: 'A',
+            },
+          ],
+        },
+        {
+          sender_name: 'B',
+          timestamp_ms: 2000,
+          reactions: [
+            {
+              reaction: '',
+              sticker_reaction: { uri: 'your_instagram_activity/messages/photos/sticker_1.webp' },
+              actor: 'A',
+              timestamp: 1784820899,
+            },
+          ],
+        },
+      ],
+    }));
+    zip.file('backup_root/your_instagram_activity/messages/photos/sticker_1.webp', Uint8Array.from([9, 8, 7, 6]));
+  });
+
+  const result = await parseMetaZip(archive);
+  assert.equal(result.errors.length, 0);
+  assert.equal(result.media.length, 1);
+  assert.equal(result.media[0].path, 'your_instagram_activity/messages/photos/sticker_1.webp');
+  assert.equal(result.media[0].mimeType, 'image/webp');
+  assert.equal(result.media[0].blob.size, 4);
+});
+
+test('messageDisplay parses safe URLs, Instagram share cards, content links, and grouped reactions', async () => {
+  const {
+    parseSafeHttpUrl,
+    tokenizeMessageContent,
+    extractShareMetadata,
+    extractContentUrls,
+    normalizeReactions,
+    groupReactions,
+    buildSearchResultSnippet,
+  } = await import('./src/utils/messageDisplay.js');
+
+  assert.equal(parseSafeHttpUrl('javascript:alert(1)'), null);
+  assert.equal(parseSafeHttpUrl('https://www.instagram.com/reel/DaI4urQBvFr/')?.hostname, 'www.instagram.com');
+
+  const tokens = tokenizeMessageContent('Tìm hiểu thêm(https://privacycenter.instagram.com/guide/generative-ai/?entry_point=home) hoặc https://example.com/wiki/Foo_(bar).');
+  assert.deepEqual(
+    tokens.filter((t) => t.type === 'link').map((t) => t.href),
+    [
+      'https://privacycenter.instagram.com/guide/generative-ai/?entry_point=home',
+      'https://example.com/wiki/Foo_(bar)',
+    ],
+  );
+  assert.equal(tokens.at(-1).value, '.');
+
+  const reelShare = extractShareMetadata({
+    content: 'Bạn đã gửi một file đính kèm.',
+    share: {
+      link: 'https://www.instagram.com/reel/DaI4urQBvFr/?id=123',
+      share_text: 'Funny reel #fyp',
+      original_content_owner: 'koltonsmitty',
+    },
+  });
+  assert.equal(reelShare.classified.kind, 'ig-reel');
+  assert.equal(reelShare.classified.label, 'Instagram Reel');
+  assert.equal(reelShare.owner, 'koltonsmitty');
+  assert.equal(reelShare.text, 'Funny reel #fyp');
+
+  const storyShare = extractShareMetadata({
+    content: 'ok',
+    share: { link: 'https://www.instagram.com/stories/hieu.nht0/3961936991386536857' },
+  });
+  assert.equal(storyShare.classified.kind, 'ig-story');
+  assert.equal(storyShare.owner, 'hieu.nht0');
+
+  const gifShare = extractShareMetadata({
+    share: { link: 'https://media3.giphy.com/media/abc/200.gif', original_content_owner: 'arpecx' },
+  });
+  assert.equal(gifShare.classified.kind, 'gif');
+  assert.equal(gifShare.classified.isDirectImage, true);
+
+  const unavailableShare = extractShareMetadata({
+    share: { original_content_owner: 'nagih.graphy' },
+  });
+  assert.equal(unavailableShare.classified.kind, 'share-unavailable');
+  assert.equal(unavailableShare.owner, 'nagih.graphy');
+  assert.equal(unavailableShare.link, '');
+
+  const contentLinks = extractContentUrls(
+    'Xem https://www.instagram.com/reel/DaI4urQBvFr/?id=123 và https://www.cgv.vn/promo/',
+    'https://www.instagram.com/reel/DaI4urQBvFr/?id=123',
+  );
+  assert.equal(contentLinks.length, 1);
+  assert.equal(contentLinks[0].classified.domain, 'cgv.vn');
+
+  const grouped = groupReactions(normalizeReactions({
+    reactions: [
+      { reaction: '❤', actor: 'Phú Nguyên' },
+      { reaction: '❤', actor: 'Trung Hiếu', timestamp: 1781631408 },
+      { reaction: '', sticker_reaction: { uri: 'your_instagram_activity/messages/photos/123.jpg' }, actor: 'Phú Nguyên', timestamp: 1787585281 },
+    ],
+  }));
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0].type, 'emoji');
+  assert.equal(grouped[0].entries.length, 2);
+  assert.equal(grouped[0].entries[1].timestampMs, 1781631408000);
+  assert.equal(grouped[1].type, 'sticker');
+  assert.equal(grouped[1].uri, 'your_instagram_activity/messages/photos/123.jpg');
+
+  assert.equal(
+    buildSearchResultSnippet({
+      content: 'Bạn đã gửi một file đính kèm.',
+      share: {
+        link: 'https://www.instagram.com/reel/DaI4urQBvFr/',
+        share_text: 'Funny reel',
+        original_content_owner: 'koltonsmitty',
+      },
+    }),
+    'Instagram Reel · @koltonsmitty: Funny reel',
+  );
+});
+
+
+
+
+

@@ -1,0 +1,273 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createRequire } from 'node:module';
+import { access, readFile } from 'node:fs/promises';
+import { transform } from 'esbuild';
+import { useAnalyzerWorker, WORKER_THRESHOLD } from './src/hooks/useAnalyzerWorker.js';
+
+test('first launch explains local processing and offers a Meta ZIP input', async () => {
+  const source = await readFile(new URL('./src/App.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const mockedUpload = ({ inputRef }) => createElement('input', {
+    ref: inputRef,
+    className: 'sr-only',
+    type: 'file',
+    accept: '.zip,application/zip',
+  });
+  const mockedIcons = { ShieldCheck: () => createElement('svg', { 'aria-hidden': true }) };
+  const mocks = {
+    './components/Navbar.jsx': () => createElement('header'),
+    './components/Sidebar.jsx': () => null,
+    './components/UploadZone.jsx': mockedUpload,
+    './components/MessageViewerModal.jsx': () => null,
+    './components/ErrorBoundary.jsx': ({ children }) => children,
+    './components/cards/OverviewStats.jsx': () => null,
+    './components/cards/TimelineCard.jsx': () => null,
+    './components/cards/HabitTimeCard.jsx': () => null,
+    './components/cards/TopWordsCard.jsx': () => null,
+    './components/cards/MemoriesCalendarView.jsx': () => null,
+    './services/db.js': {
+      __esModule: true,
+      getConversations: async () => [],
+      getMessages: async () => [],
+      deleteConversation: async () => ({ messages: 0, media: 0 }),
+      clearAllData: async () => {},
+      getStorageInfo: async () => null,
+      requestPersistentStorage: async () => false,
+    },
+    './utils/importFlow.js': { __esModule: true, importMetaZip: async () => ({}) },
+    './hooks/useAnalyzerWorker.js': { __esModule: true, useAnalyzerWorker: () => ({ stats: { totalMessages: 0, messageRatio: {} }, vocabulary: { topWords: [], topEmojis: [] }, isLoading: false }) },
+    'lucide-react': { __esModule: true, ...mockedIcons },
+  };
+  const localRequire = (id) => mocks[id] || nodeRequire(id);
+  new Function('require', 'module', 'exports', code)(localRequire, loaded, loaded.exports);
+  const App = loaded.exports.default;
+  const markup = renderToStaticMarkup(createElement(App));
+
+  assert.match(markup, /<h1[^>]*>Những cuộc trò chuyện, nhìn theo thời gian\.<\/h1>/);
+  assert.match(markup, /<input[^>]*type="file"/);
+  assert.match(markup, /<input[^>]*accept="\.zip,application\/zip"/);
+  assert.match(markup, /Tin nhắn không được tải lên máy chủ\./);
+});
+
+test('useAnalyzerWorker uses sync path for <= 3000 messages and async loading state for > 3000 messages', () => {
+  assert.equal(WORKER_THRESHOLD, 3000);
+
+  function Probe({ messages, participants }) {
+    const res = useAnalyzerWorker(messages, participants);
+    return createElement('div', {
+      'data-loading': String(res.isLoading),
+      'data-total': String(res.stats?.totalMessages ?? 0),
+    });
+  }
+
+  const smallMessages = Array.from({ length: 10 }, (_, i) => ({
+    sender_name: i % 2 === 0 ? 'A' : 'B',
+    content: 'xin chào',
+    timestamp_ms: 1700000000000 + i * 1000,
+  }));
+
+  const largeMessages = Array.from({ length: WORKER_THRESHOLD + 1 }, (_, i) => ({
+    sender_name: i % 2 === 0 ? 'A' : 'B',
+    content: 'xin chào',
+    timestamp_ms: 1700000000000 + i * 1000,
+  }));
+
+  const prevWorker = globalThis.Worker;
+  try {
+    globalThis.Worker = class MockWorker {};
+    const smallMarkup = renderToStaticMarkup(createElement(Probe, { messages: smallMessages, participants: ['A', 'B'] }));
+    assert.match(smallMarkup, /data-loading="false"/);
+    assert.match(smallMarkup, /data-total="10"/);
+
+    const largeMarkup = renderToStaticMarkup(createElement(Probe, { messages: largeMessages, participants: ['A', 'B'] }));
+    assert.match(largeMarkup, /data-loading="true"/);
+    assert.match(largeMarkup, /data-total="0"/);
+  } finally {
+    if (prevWorker === undefined) delete globalThis.Worker;
+    else globalThis.Worker = prevWorker;
+  }
+});
+
+test('analyzer.worker processes ANALYZE_ALL and SEARCH payloads with WASM/JS parity', async () => {
+  const posted = [];
+  const prevSelf = globalThis.self;
+  globalThis.self = {
+    postMessage: (msg) => posted.push(msg),
+  };
+  try {
+    await import('./src/workers/analyzer.worker.js');
+    const msgs = [
+      { sender_name: 'A', content: 'xin chào bạn', timestamp_ms: 1700000000000 },
+      { sender_name: 'B', content: 'chào lại nhé 😊', timestamp_ms: 1700000060000 },
+    ];
+    await globalThis.self.onmessage({
+      data: { id: 1, type: 'ANALYZE_ALL', payload: { messages: msgs, participants: ['A', 'B'] } },
+    });
+    await globalThis.self.onmessage({
+      data: { id: 2, type: 'SEARCH', payload: { messages: msgs, query: '😊', options: {} } },
+    });
+
+    assert.equal(posted.length, 2);
+    assert.equal(posted[0].id, 1);
+    assert.equal(posted[0].type, 'SUCCESS');
+    assert.equal(posted[0].result.stats.totalMessages, 2);
+    assert.equal(posted[0].result.vocabulary.topEmojis[0].term, '😊');
+
+    assert.equal(posted[1].id, 2);
+    assert.equal(posted[1].type, 'SUCCESS');
+    assert.equal(posted[1].result.length, 1);
+
+    const { collectSearchWorkerPayload } = await import('./src/utils/wasmPack.js');
+    const sessionMsgs = [
+      { sender_name: 'A', content: 'Chào buổi sáng', timestamp_ms: 1700000000000 },
+      { sender_name: 'B', content: 'chào bạn nhé', timestamp_ms: 1700000060000 },
+      { sender_name: 'A', content: 'Chào lần hai', timestamp_ms: 1700000120000 },
+    ];
+    const searchPayload = collectSearchWorkerPayload(sessionMsgs);
+    await globalThis.self.onmessage({
+      data: {
+        id: 3,
+        type: 'SEARCH_INIT',
+        payload: { sessionId: 42, ...searchPayload },
+      },
+    });
+    await globalThis.self.onmessage({
+      data: {
+        id: 4,
+        type: 'SEARCH_QUERY',
+        payload: { sessionId: 42, query: 'chào', options: { matchMode: 'contains', caseSensitive: false }, limit: 2 },
+      },
+    });
+    await globalThis.self.onmessage({
+      data: {
+        id: 5,
+        type: 'SEARCH_QUERY',
+        payload: { sessionId: 42, query: 'Chào', options: { matchMode: 'contains', caseSensitive: true }, limit: 10 },
+      },
+    });
+    await globalThis.self.onmessage({
+      data: { id: 6, type: 'SEARCH_FREE', payload: { sessionId: 42 } },
+    });
+
+    assert.equal(posted[2].type, 'SUCCESS');
+    assert.equal(posted[2].result.size, 3);
+    assert.equal(posted[3].result.total, 3);
+    assert.deepEqual(Array.from(posted[3].result.indices), [0, 1]);
+    assert.equal(posted[4].result.total, 2);
+    assert.deepEqual(Array.from(posted[4].result.indices), [0, 2]);
+    assert.equal(posted[5].result.freed, true);
+
+    // Packed analysis: the worker receives typed arrays, not message objects.
+    const { packStatsMessages, packVocabularyContents } = await import('./src/utils/wasmPack.js');
+    const { calculateConversationStats } = await import('./src/utils/statsCalculator.js');
+    const { analyzeVocabulary } = await import('./src/utils/wordAnalysis.js');
+    const packedMsgs = [
+      ...msgs,
+      { sender_name: 'A', content: '', timestamp_ms: 1700000120000, photos: [{ uri: 'photos/x.jpg' }] },
+    ];
+    await globalThis.self.onmessage({
+      data: {
+        id: 7,
+        type: 'ANALYZE_PACKED',
+        payload: {
+          stats: packStatsMessages(packedMsgs),
+          vocabulary: packVocabularyContents(packedMsgs),
+          participants: ['A', 'B'],
+        },
+      },
+    });
+    assert.equal(posted[6].type, 'SUCCESS');
+    const expectedStats = calculateConversationStats(packedMsgs, ['A', 'B']);
+    const expectedVocabulary = analyzeVocabulary(packedMsgs);
+    assert.equal(posted[6].result.stats.totalMessages, expectedStats.totalMessages);
+    assert.deepEqual(posted[6].result.stats.messageRatio, expectedStats.messageRatio);
+    assert.deepEqual(posted[6].result.vocabulary.topWords, expectedVocabulary.topWords);
+    assert.deepEqual(posted[6].result.vocabulary.topEmojis, expectedVocabulary.topEmojis);
+  } finally {
+    if (prevSelf === undefined) delete globalThis.self;
+    else globalThis.self = prevSelf;
+  }
+});
+
+test('the app shell loads no third-party fonts or stylesheets', async () => {
+  const html = await readFile(new URL('./index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /fonts\.googleapis\.com|fonts\.gstatic\.com/);
+  assert.doesNotMatch(html, /<link[^>]+href="https?:\/\//i);
+
+  const cssUrl = new URL('./src/fonts.css', import.meta.url);
+  const css = await readFile(cssUrl, 'utf8');
+  assert.match(css, /@font-face/);
+  assert.doesNotMatch(css, /url\(['"]?https?:\/\//i);
+
+  const fontUrls = [...css.matchAll(/url\('([^']+)'\)/g)].map((match) => match[1]);
+  assert.ok(fontUrls.length > 0, 'fonts.css declares bundled font files');
+  for (const fontUrl of fontUrls) {
+    await access(new URL(fontUrl, cssUrl));
+  }
+});
+
+test('MessageViewerModal renders share cards, inline URLs, and reactions cleanly', async () => {
+  const source = await readFile(new URL('./src/components/MessageViewerModal.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const Icon = () => createElement('svg', { 'aria-hidden': true });
+  const mockedIcons = new Proxy({ __esModule: true }, {
+    get(target, prop) {
+      return prop in target ? target[prop] : Icon;
+    },
+  });
+  const mocks = {
+    '../services/db.js': { __esModule: true, getMedia: async () => null },
+    '../wasm/loader.js': { __esModule: true, initWasm: async () => {}, isWasmReady: () => false },
+    '../hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
+    '../utils/mediaExtractor.js': await import('./src/utils/mediaExtractor.js'),
+    '../utils/statsCalculator.js': await import('./src/utils/statsCalculator.js'),
+    '../utils/wordAnalysis.js': await import('./src/utils/wordAnalysis.js'),
+    '../utils/messageDisplay.js': await import('./src/utils/messageDisplay.js'),
+    '../utils/transcriptSearch.js': await import('./src/utils/transcriptSearch.js'),
+    '../utils/wasmPack.js': await import('./src/utils/wasmPack.js'),
+    'lucide-react': mockedIcons,
+  };
+  const localRequire = (id) => mocks[id] || nodeRequire(id);
+  new Function('require', 'module', 'exports', code)(localRequire, loaded, loaded.exports);
+  const MessageViewerModal = loaded.exports.default;
+
+  const markup = renderToStaticMarkup(createElement(MessageViewerModal, {
+    conversation: { id: 'chat_1', title: 'Test Chat', participants: [{ name: 'Hiếu' }, { name: 'Phú' }] },
+    messages: [
+      {
+        sender_name: 'Hiếu',
+        timestamp_ms: 1787499095424,
+        content: 'Bạn đã gửi một file đính kèm.',
+        share: {
+          link: 'https://www.instagram.com/reel/DaI4urQBvFr/?id=123',
+          share_text: 'Like thank goodness bestie',
+          original_content_owner: 'koltonsmitty',
+        },
+        reactions: [
+          { reaction: '❤️', actor: 'Phú' },
+          { reaction: '', sticker_reaction: { uri: 'your_instagram_activity/messages/photos/123.jpg' }, actor: 'Hiếu', timestamp: 1787585281 },
+        ],
+      },
+      {
+        sender_name: 'Phú',
+        timestamp_ms: 1787499099000,
+        content: 'Xem link https://www.cgv.vn/default/newsoffer/',
+      },
+    ],
+    onClose: () => {},
+  }));
+
+  assert.match(markup, /Instagram Reel/);
+  assert.match(markup, /@koltonsmitty/);
+  assert.match(markup, /Like thank goodness bestie/);
+  assert.match(markup, /❤️/);
+  assert.match(markup, /Sticker/);
+  assert.match(markup, /href="https:\/\/www\.cgv\.vn\/default\/newsoffer\/"/);
+});

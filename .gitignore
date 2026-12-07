@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+
+# Production & tool build outputs
+dist/
+.vite/
+crates/**/target/
+**/*.rs.bk
+
+# Personal Instagram export archives & local data (privacy safety)
+*.zip
+sources/
+
+# Tooling, AI agent rules & draft notes
+.superpowers/
+docs/
+AGENTS.md
+GEMINI.md
+\# BẢN THIẾT KẾ KỸ THUẬT & CHỈ DẪN T.txt
+
+# Logs & environment
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.env
+.env.*
+!.env.example
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
+.idea/
