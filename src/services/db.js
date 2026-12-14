@@ -244,24 +244,79 @@ function persistMediaBatch(db, mediaRecords, existingKeys, summary) {
   });
 }
 
+function mergeParticipants(existingList, incomingList) {
+  const seen = new Set();
+  const merged = [];
+  for (const list of [existingList, incomingList]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const rawName = typeof item === 'string' ? item : item?.name;
+      const name = typeof rawName === 'string' ? rawName.trim() : '';
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      merged.push({ name });
+    }
+  }
+  return merged;
+}
+
+function resolveTitle(existing, incoming) {
+  if (incoming?.title != null && typeof incoming.title !== 'string') {
+    return incoming.title;
+  }
+  const incomingTitle = typeof incoming?.title === 'string' ? incoming.title.trim() : '';
+  const incomingFolder = typeof incoming?.folderName === 'string' ? incoming.folderName.trim() : '';
+  const existingTitle = typeof existing?.title === 'string' ? existing.title.trim() : '';
+
+  if (incomingTitle && (!incomingFolder || incomingTitle !== incomingFolder)) {
+    return incomingTitle;
+  }
+  if (existingTitle) {
+    return existingTitle;
+  }
+  return incomingTitle || incomingFolder || incoming?.id || '';
+}
+
 function persistConversation(db, conversation, summary) {
   const transactionCounts = { conversationsImported: 0, conversationsUpdated: 0 };
-  return runTransactionOnDb(db, 'conversations', 'readwrite', (transaction) => {
+  return runTransactionOnDb(db, ['conversations', 'messages'], 'readwrite', (transaction) => {
     const store = transaction.objectStore('conversations');
+    const messagesStore = transaction.objectStore('messages');
     const request = store.get(conversation.id);
-    request.onsuccess = () => {
-      const existing = request.result;
+    const countRequest = messagesStore.index('conversationId').count(IDBKeyRange.only(conversation.id));
+
+    let existing;
+    let existingDone = false;
+    let storedMessageCount = 0;
+    let countDone = false;
+
+    const finalize = () => {
+      if (!existingDone || !countDone) return;
       const { messages: _messages, ...metadata } = conversation;
+      const fallbackCount = conversation.messageCount ?? conversation.messages?.length ?? 0;
       const record = {
         ...existing,
         ...metadata,
-        messageCount: conversation.messageCount ?? conversation.messages?.length ?? 0,
+        title: resolveTitle(existing, conversation),
+        participants: mergeParticipants(existing?.participants, conversation.participants),
+        messageCount: storedMessageCount > 0 ? storedMessageCount : fallbackCount,
         lastTimestamp: Math.max(existing?.lastTimestamp || 0, conversation.lastTimestamp || 0) || null,
         lastSyncedAt: conversation.lastSyncedAt ?? existing?.lastSyncedAt ?? null,
       };
       store.put(record);
       if (existing) transactionCounts.conversationsUpdated += 1;
       else transactionCounts.conversationsImported += 1;
+    };
+
+    request.onsuccess = () => {
+      existing = request.result;
+      existingDone = true;
+      finalize();
+    };
+    countRequest.onsuccess = () => {
+      storedMessageCount = Number(countRequest.result) || 0;
+      countDone = true;
+      finalize();
     };
     return transactionCounts;
   }).then((committedCounts) => {

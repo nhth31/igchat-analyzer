@@ -17,8 +17,9 @@ export function searchTranscript(messages = [], query = '', options = {}) {
   let exactWordRegex = null;
   if (matchMode === 'exactWord' && needle) {
     const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const firstChar = needle[0];
-    const lastChar = needle[needle.length - 1];
+    const chars = [...needle];
+    const firstChar = chars[0];
+    const lastChar = chars.at(-1);
     const isWordChar = (ch) => /^[\p{L}\p{M}\p{N}]$/u.test(ch);
 
     const before = isWordChar(firstChar)

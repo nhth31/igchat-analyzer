@@ -38,9 +38,9 @@ function normalizeStringsInPlace(value) {
 function getMimeType(path) {
   const extension = path.split('.').at(-1)?.toLowerCase();
   const types = {
-    jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
-    mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
-    mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', opus: 'audio/ogg', ogg: 'audio/ogg',
+    jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', heic: 'image/heic',
+    mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', m4v: 'video/x-m4v',
+    mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', opus: 'audio/ogg', ogg: 'audio/ogg', wav: 'audio/wav',
     pdf: 'application/pdf',
   };
   return types[extension] || 'application/octet-stream';

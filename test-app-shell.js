@@ -24,6 +24,7 @@ test('first launch explains local processing and offers a Meta ZIP input', async
     './components/Sidebar.jsx': () => null,
     './components/UploadZone.jsx': mockedUpload,
     './components/MessageViewerModal.jsx': () => null,
+    './components/SettingsModal.jsx': () => null,
     './components/ErrorBoundary.jsx': ({ children }) => children,
     './components/cards/OverviewStats.jsx': () => null,
     './components/cards/TimelineCard.jsx': () => null,
@@ -40,6 +41,17 @@ test('first launch explains local processing and offers a Meta ZIP input', async
       requestPersistentStorage: async () => false,
     },
     './utils/importFlow.js': { __esModule: true, importMetaZip: async () => ({}) },
+    './utils/settings.js': {
+      __esModule: true,
+      applyMediaSizeSettings: () => {},
+      applyTheme: (theme) => theme || 'dark',
+      loadAppSettings: () => ({
+        allowExternalMediaPreview: false,
+        mediaSizes: { gif: 280, sticker: 24, image: 320, video: 360 },
+      }),
+      readCurrentTheme: () => 'dark',
+      saveAppSettings: (next) => next,
+    },
     './hooks/useAnalyzerWorker.js': { __esModule: true, useAnalyzerWorker: () => ({ stats: { totalMessages: 0, messageRatio: {} }, vocabulary: { topWords: [], topEmojis: [] }, isLoading: false }) },
     'lucide-react': { __esModule: true, ...mockedIcons },
   };
@@ -260,7 +272,17 @@ test('MessageViewerModal renders share cards, inline URLs, and reactions cleanly
         timestamp_ms: 1787499099000,
         content: 'Xem link https://www.cgv.vn/default/newsoffer/',
       },
+      {
+        sender_name: 'Hiếu',
+        timestamp_ms: 1787499105000,
+        share: {
+          link: 'https://media.giphy.com/media/abc/giphy.gif',
+          original_content_owner: 'giphy_user',
+        },
+      },
     ],
+    allowExternalMediaPreview: false,
+    onOpenSettings: () => {},
     onClose: () => {},
   }));
 
@@ -270,4 +292,67 @@ test('MessageViewerModal renders share cards, inline URLs, and reactions cleanly
   assert.match(markup, /❤️/);
   assert.match(markup, /Sticker/);
   assert.match(markup, /href="https:\/\/www\.cgv\.vn\/default\/newsoffer\/"/);
+  assert.doesNotMatch(markup, /<img[^>]*giphy\.gif/);
+  assert.match(markup, /Mở Cài đặt/);
+  assert.match(markup, /Chỉ trên thiết bị<\/span><button class="viewer-settings-button"[^>]*aria-label="Mở cài đặt"[^>]*>.*?<\/button><button class="viewer-close-button"[^>]*aria-label="Đóng hội thoại"/);
+
+  const enabledMarkup = renderToStaticMarkup(createElement(MessageViewerModal, {
+    conversation: { id: 'chat_1', title: 'Test Chat', participants: [{ name: 'Hiếu' }, { name: 'Phú' }] },
+    messages: [
+      {
+        sender_name: 'Hiếu',
+        timestamp_ms: 1787499105000,
+        share: {
+          link: 'https://media.giphy.com/media/abc/giphy.gif',
+          original_content_owner: 'giphy_user',
+        },
+      },
+    ],
+    allowExternalMediaPreview: true,
+    onClose: () => {},
+  }));
+  assert.match(enabledMarkup, /<img[^>]*src="https:\/\/media\.giphy\.com\/media\/abc\/giphy\.gif"/);
+  assert.match(enabledMarkup, /referrerPolicy="no-referrer"/i);
+});
+
+test('SettingsModal renders independent size sliders for Sticker (GIF), Sticker, Image, and Video', async () => {
+  const source = await readFile(new URL('./src/components/SettingsModal.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const Icon = () => createElement('svg', { 'aria-hidden': true });
+  const mockedIcons = new Proxy({ __esModule: true }, {
+    get(target, prop) {
+      return prop in target ? target[prop] : Icon;
+    },
+  });
+  const mocks = {
+    '../hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
+    '../utils/settings.js': await import('./src/utils/settings.js'),
+    'lucide-react': mockedIcons,
+  };
+  const localRequire = (id) => mocks[id] || nodeRequire(id);
+  new Function('require', 'module', 'exports', code)(localRequire, loaded, loaded.exports);
+  const SettingsModal = loaded.exports.default;
+
+  const markup = renderToStaticMarkup(createElement(SettingsModal, {
+    settings: {
+      allowExternalMediaPreview: false,
+      mediaSizes: { gif: 340, sticker: 48, image: 420, video: 500 },
+    },
+    onUpdateSettings: () => {},
+    theme: 'dark',
+    onThemeChange: () => {},
+    storageInfo: { usage: 2048, quota: 1048576, persisted: true },
+    hasConversations: true,
+    onClearAll: () => {},
+    onClose: () => {},
+  }));
+
+  assert.match(markup, /id="setting-media-size-gif"[^>]*value="340"/);
+  assert.match(markup, /id="setting-media-size-sticker"[^>]*value="48"/);
+  assert.match(markup, /id="setting-media-size-image"[^>]*value="420"/);
+  assert.match(markup, /id="setting-media-size-video"[^>]*value="500"/);
+  assert.match(markup, /Sticker \(GIF\)/);
+  assert.match(markup, /Đặt lại mặc định/);
 });

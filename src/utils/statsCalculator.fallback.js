@@ -260,37 +260,42 @@ export function calculateConversationStats(messages = [], participants = []) {
   // Điền chuỗi ngày liên tục từ ngày đầu tiên có tin nhắn đến ngày cuối cùng
   const continuousDays = [];
   if (orderedDays.length > 0) {
-    const [startYear, startMonth, startDay] = orderedDays[0].key.split('-').map(Number);
-    const [endYear, endMonth, endDay] = orderedDays.at(-1).key.split('-').map(Number);
-    const current = new Date(Date.UTC(startYear, startMonth - 1, startDay));
-    const end = new Date(Date.UTC(endYear, endMonth - 1, endDay));
-    let runningCumulative = 0;
+    const daySpan = calendarOrdinal(orderedDays.at(-1).key) - calendarOrdinal(orderedDays[0].key) + 1;
+    if (daySpan > 200_000) {
+      continuousDays.push(...orderedDays);
+    } else {
+      const [startYear, startMonth, startDay] = orderedDays[0].key.split('-').map(Number);
+      const [endYear, endMonth, endDay] = orderedDays.at(-1).key.split('-').map(Number);
+      const current = new Date(Date.UTC(startYear, startMonth - 1, startDay));
+      const end = new Date(Date.UTC(endYear, endMonth - 1, endDay));
+      let runningCumulative = 0;
 
-    while (current <= end) {
-      const y = current.getUTCFullYear();
-      const m = String(current.getUTCMonth() + 1).padStart(2, '0');
-      const d = String(current.getUTCDate()).padStart(2, '0');
-      const key = `${y}-${m}-${d}`;
+      while (current <= end) {
+        const y = current.getUTCFullYear();
+        const m = String(current.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(current.getUTCDate()).padStart(2, '0');
+        const key = `${y}-${m}-${d}`;
 
-      const existing = days.get(key);
-      if (existing) {
-        runningCumulative = existing.cumulative;
-        continuousDays.push(existing);
-      } else {
-        const zeroDay = {
-          key,
-          date: formatDate(key),
-          shortDate: `${d}/${m}`,
-          daily: 0,
-          cumulative: runningCumulative,
-        };
-        for (const name of participantNames) {
-          zeroDay[name] = 0;
+        const existing = days.get(key);
+        if (existing) {
+          runningCumulative = existing.cumulative;
+          continuousDays.push(existing);
+        } else {
+          const zeroDay = {
+            key,
+            date: formatDate(key),
+            shortDate: `${d}/${m}`,
+            daily: 0,
+            cumulative: runningCumulative,
+          };
+          for (const name of participantNames) {
+            zeroDay[name] = 0;
+          }
+          continuousDays.push(zeroDay);
         }
-        continuousDays.push(zeroDay);
-      }
 
-      current.setUTCDate(current.getUTCDate() + 1);
+        current.setUTCDate(current.getUTCDate() + 1);
+      }
     }
   }
 

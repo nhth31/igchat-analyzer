@@ -9,7 +9,7 @@ function defaultParseStream(source, options) {
 
 export async function importMetaZip(file, dependencies = {}) {
   if (!file || !/\.zip$/i.test(String(file.name || ''))) {
-    throw new Error('Choose a ZIP file exported by Meta (.zip).');
+    throw new Error('Vui lòng chọn tệp ZIP được xuất từ Meta (.zip).');
   }
 
   const onPhase = dependencies.onPhase || (() => {});

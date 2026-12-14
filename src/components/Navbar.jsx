@@ -1,21 +1,31 @@
 import { useEffect, useState } from 'react';
-import { Menu, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { Menu, Moon, Settings, ShieldCheck, Sun } from 'lucide-react';
+import { applyTheme, readCurrentTheme } from '../utils/settings.js';
 
-export default function Navbar({ actionSlot, onToggleSidebar, showMenu = true }) {
-  const [theme, setTheme] = useState('dark');
+export default function Navbar({
+  actionSlot,
+  onToggleSidebar,
+  showMenu = true,
+  theme: controlledTheme,
+  onToggleTheme,
+  onOpenSettings,
+}) {
+  const [internalTheme, setInternalTheme] = useState(() => readCurrentTheme());
+  const theme = controlledTheme || internalTheme;
 
   useEffect(() => {
-    const current = document.documentElement.getAttribute('data-theme') || 'dark';
-    setTheme(current);
-  }, []);
+    if (!controlledTheme) {
+      setInternalTheme(readCurrentTheme());
+    }
+  }, [controlledTheme]);
 
   const toggleTheme = () => {
-    const next = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-    document.documentElement.setAttribute('data-theme', next);
-    try {
-      localStorage.setItem('hoi_am_theme', next);
-    } catch {}
+    if (onToggleTheme) {
+      onToggleTheme();
+      return;
+    }
+    const next = applyTheme(theme === 'dark' ? 'light' : 'dark');
+    setInternalTheme(next);
   };
 
   return (
@@ -43,6 +53,17 @@ export default function Navbar({ actionSlot, onToggleSidebar, showMenu = true })
         >
           {theme === 'dark' ? <Sun size={17} strokeWidth={1.8} aria-hidden="true" /> : <Moon size={17} strokeWidth={1.8} aria-hidden="true" />}
         </button>
+        {onOpenSettings && (
+          <button
+            className="settings-toggle-button"
+            type="button"
+            onClick={onOpenSettings}
+            aria-label="Mở cài đặt"
+            title="Cài đặt"
+          >
+            <Settings size={17} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+        )}
         {actionSlot}
       </div>
     </header>

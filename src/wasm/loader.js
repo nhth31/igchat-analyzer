@@ -31,7 +31,7 @@ export async function initWasm() {
       } else {
         // Browser / Web Worker environment
         const wasmUrl = new URL('./pkg/igchat_core_wasm_bg.wasm', import.meta.url);
-        await init(wasmUrl);
+        await init({ module_or_path: wasmUrl });
       }
       ready = true;
       return true;

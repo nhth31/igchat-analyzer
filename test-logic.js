@@ -574,7 +574,7 @@ test('import flow accepts case-insensitive ZIP extensions and rejects other file
     onPhase: (phase) => phases.push(phase),
   };
 
-  await assert.rejects(importMetaZip({ name: 'messages.json' }, dependencies), /Choose a ZIP/);
+  await assert.rejects(importMetaZip({ name: 'messages.json' }, dependencies), /chọn tệp ZIP/i);
   assert.equal(parseCalls, 0);
   const result = await importMetaZip({ name: 'MESSAGES.ZIP' }, dependencies);
   assert.equal(parseCalls, 1);
@@ -1178,6 +1178,189 @@ test('messageDisplay parses safe URLs, Instagram share cards, content links, and
     }),
     'Instagram Reel · @koltonsmitty: Funny reel',
   );
+});
+
+test('re-importing into an existing conversation preserves total messageCount, merges participants, and keeps real title', async () => {
+  await deleteTestDatabase();
+  const { importConversations, getConversations, getMessages } = await import('./src/services/db.js');
+
+  await importConversations({
+    errors: [],
+    conversations: [{
+      id: 'chat_merge',
+      folderName: 'chat_merge_folder',
+      title: 'Hội thoại Gốc',
+      participants: [{ name: 'An' }, { name: 'Bình' }],
+      messages: [
+        message(8, 8, 'An', 'tin 1'),
+        message(8, 9, 'Bình', 'tin 2'),
+      ],
+      sourcePath: 'messages/inbox/chat_merge_folder',
+      messageCount: 2,
+      lastTimestamp: localStamp(8, 9),
+      lastSyncedAt: null,
+      source: 'zip',
+    }],
+    media: [],
+  });
+
+  // Second import contains 1 duplicate + 1 new message (2 messages in batch, 3 total in DB)
+  // and falls back to folderName as title while adding participant 'Chi'.
+  const secondSummary = await importConversations({
+    errors: [],
+    conversations: [{
+      id: 'chat_merge',
+      folderName: 'chat_merge_folder',
+      title: 'chat_merge_folder',
+      participants: [{ name: 'Bình' }, { name: 'Chi' }],
+      messages: [
+        message(8, 9, 'Bình', 'tin 2'),
+        message(8, 10, 'Chi', 'tin 3'),
+      ],
+      sourcePath: 'messages/inbox/chat_merge_folder',
+      messageCount: 2,
+      lastTimestamp: localStamp(8, 10),
+      lastSyncedAt: null,
+      source: 'zip',
+    }],
+    media: [],
+  });
+
+  const savedConversations = await getConversations();
+  const savedMessages = await getMessages('chat_merge');
+  const conv = savedConversations.find((item) => item.id === 'chat_merge');
+
+  assert.equal(secondSummary.messagesImported, 1);
+  assert.equal(secondSummary.duplicates, 1);
+  assert.equal(savedMessages.length, 3);
+  assert.equal(conv.messageCount, 3);
+  assert.equal(conv.title, 'Hội thoại Gốc');
+  assert.deepEqual(conv.participants.map((p) => p.name), ['An', 'Bình', 'Chi']);
+  await deleteTestDatabase();
+});
+
+test('parseMetaZip assigns accurate MIME types for heic, m4v, and wav attachments', async () => {
+  const { parseMetaZip } = await import('./src/utils/zipParser.js');
+  const folder = 'messages/inbox/mime_chat';
+  const archive = await makeArchive(async (zip) => {
+    zip.file(`${folder}/message_1.json`, JSON.stringify({
+      title: 'MIME Check',
+      participants: [{ name: 'A' }],
+      messages: [{
+        sender_name: 'A',
+        timestamp_ms: 1700000000000,
+        photos: [{ uri: 'photos/pic.heic' }],
+        videos: [{ uri: 'videos/clip.m4v' }],
+        audio_files: [{ uri: 'audio/voice.wav' }],
+      }],
+    }));
+    zip.file(`${folder}/photos/pic.heic`, Uint8Array.from([1, 2, 3]));
+    zip.file(`${folder}/videos/clip.m4v`, Uint8Array.from([4, 5, 6]));
+    zip.file(`${folder}/audio/voice.wav`, Uint8Array.from([7, 8, 9]));
+  });
+
+  const result = await parseMetaZip(archive);
+  const byPath = new Map(result.media.map((item) => [item.path, item]));
+  assert.equal(byPath.get('photos/pic.heic')?.mimeType, 'image/heic');
+  assert.equal(byPath.get('videos/clip.m4v')?.mimeType, 'video/x-m4v');
+  assert.equal(byPath.get('audio/voice.wav')?.mimeType, 'audio/wav');
+});
+
+test('calculateConversationStatsJs guards against pathological date spans > 200,000 days in parity with WASM', async () => {
+  const { calculateConversationStatsJs, calculateConversationStatsWasm } = await import('./src/utils/statsCalculator.js');
+  const { initWasm } = await import('./src/wasm/loader.js');
+  await initWasm();
+
+  const spanMessages = [
+    { sender_name: 'A', content: 'early', timestamp_ms: Date.UTC(1970, 0, 1, 10, 0, 0) },
+    { sender_name: 'B', content: 'far future', timestamp_ms: Date.UTC(2600, 0, 1, 10, 0, 0) },
+  ];
+  const jsStats = calculateConversationStatsJs(spanMessages, ['A', 'B']);
+  const wasmStats = calculateConversationStatsWasm(spanMessages, ['A', 'B']);
+
+  assert.equal(jsStats.timelineDaily.length, 2);
+  assert.deepStrictEqual(wasmStats, jsStats);
+});
+
+test('settings helpers default allowExternalMediaPreview and mediaSizes, clamp values, and apply CSS vars', async () => {
+  const {
+    DEFAULT_SETTINGS,
+    MEDIA_SIZE_LIMITS,
+    SETTINGS_STORAGE_KEY,
+    applyMediaSizeSettings,
+    loadAppSettings,
+    saveAppSettings,
+  } = await import('./src/utils/settings.js');
+
+  const prevStorage = globalThis.localStorage;
+  const prevDocument = globalThis.document;
+  const store = new Map();
+  const cssVars = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+  };
+  globalThis.document = {
+    documentElement: {
+      style: {
+        setProperty: (name, value) => cssVars.set(name, value),
+      },
+    },
+  };
+
+  try {
+    assert.deepEqual(loadAppSettings(), {
+      allowExternalMediaPreview: false,
+      mediaSizes: { ...DEFAULT_SETTINGS.mediaSizes },
+    });
+
+    // Backward compatibility: older stored JSON without mediaSizes
+    store.set(SETTINGS_STORAGE_KEY, JSON.stringify({ allowExternalMediaPreview: true }));
+    assert.deepEqual(loadAppSettings(), {
+      allowExternalMediaPreview: true,
+      mediaSizes: { ...DEFAULT_SETTINGS.mediaSizes },
+    });
+
+    // Independent persistence & clamping for gif, sticker, image, video
+    const saved = saveAppSettings({
+      allowExternalMediaPreview: true,
+      mediaSizes: {
+        gif: 360,
+        sticker: 9999,
+        image: 10,
+        video: 'not-a-number',
+      },
+    });
+    assert.deepEqual(saved, {
+      allowExternalMediaPreview: true,
+      mediaSizes: {
+        gif: 360,
+        sticker: MEDIA_SIZE_LIMITS.sticker.max,
+        image: MEDIA_SIZE_LIMITS.image.min,
+        video: MEDIA_SIZE_LIMITS.video.default,
+      },
+    });
+    assert.deepEqual(loadAppSettings(), saved);
+
+    applyMediaSizeSettings(saved);
+    assert.equal(cssVars.get('--media-gif-max-width'), '360px');
+    assert.equal(cssVars.get('--media-gif-max-height'), '270px');
+    assert.equal(cssVars.get('--media-sticker-size'), `${MEDIA_SIZE_LIMITS.sticker.max}px`);
+    assert.equal(cssVars.get('--media-sticker-radius'), '8px');
+    assert.equal(cssVars.get('--media-image-max-width'), `${MEDIA_SIZE_LIMITS.image.min}px`);
+    assert.equal(cssVars.get('--media-video-max-width'), `${MEDIA_SIZE_LIMITS.video.default}px`);
+
+    store.set(SETTINGS_STORAGE_KEY, '{corrupt json');
+    assert.deepEqual(loadAppSettings(), {
+      allowExternalMediaPreview: false,
+      mediaSizes: { ...DEFAULT_SETTINGS.mediaSizes },
+    });
+  } finally {
+    if (prevStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevStorage;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+  }
 });
 
 

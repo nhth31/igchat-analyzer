@@ -14,6 +14,7 @@ import {
   MessageSquare,
   Play,
   Search,
+  Settings,
   ShieldCheck,
   SlidersHorizontal,
   Sticker,
@@ -140,9 +141,15 @@ function LocalMedia({ conversationId, path, kind, onOpenImage }) {
   const { state, url, mediaType } = useLocalMediaBlob(conversationId, path, containerRef);
 
   const name = fileName(path);
+  const normalizedPath = String(path || '').replaceAll('\\', '/');
+  const subtypeClass = kind === 'image'
+    ? (/(?:^|\/)stickers_used\//i.test(normalizedPath)
+      ? ' attachment-sticker'
+      : (/\.gif$/i.test(normalizedPath) ? ' attachment-gif' : ''))
+    : '';
   const kindLabel = kind === 'image' ? 'ảnh' : kind === 'video' ? 'video' : kind === 'audio' ? 'âm thanh' : 'tệp';
   return (
-    <div className={`message-attachment attachment-${kind}`} ref={containerRef}>
+    <div className={`message-attachment attachment-${kind}${subtypeClass}`} ref={containerRef}>
       {state === 'ready' && kind === 'image' && (
         <button type="button" className="attachment-image-button" onClick={() => onOpenImage({ url, name })} aria-label={`Mở ảnh ${name}`}>
           <img src={url} alt={name} loading="lazy" />
@@ -187,14 +194,14 @@ function ShareKindIcon({ kind }) {
   return <Link2 size={13} aria-hidden="true" />;
 }
 
-function MessageShareCard({ shareInfo, onOpenImage }) {
+function MessageShareCard({ shareInfo, onOpenImage, allowExternalMediaPreview = false, onOpenSettings }) {
   const [expanded, setExpanded] = useState(false);
   const [gifFailed, setGifFailed] = useState(false);
 
   useEffect(() => {
     setExpanded(false);
     setGifFailed(false);
-  }, [shareInfo.link, shareInfo.text]);
+  }, [shareInfo.link, shareInfo.text, allowExternalMediaPreview]);
 
   const { link, owner, text, classified } = shareInfo;
   const lineCount = text ? text.split('\n').length : 0;
@@ -203,7 +210,7 @@ function MessageShareCard({ shareInfo, onOpenImage }) {
     ? `${text.split('\n').slice(0, SHARE_CAPTION_CLAMP_LINES).join('\n').slice(0, SHARE_CAPTION_CLAMP_CHARS).trimEnd()}…`
     : text;
 
-  const showDirectGif = Boolean(classified.isDirectImage && link && !gifFailed);
+  const showDirectGif = Boolean(allowExternalMediaPreview && classified.isDirectImage && link && !gifFailed);
 
   return (
     <div className={`message-share-card kind-${classified.kind}`}>
@@ -234,13 +241,14 @@ function MessageShareCard({ shareInfo, onOpenImage }) {
           <button
             type="button"
             className="attachment-image-button share-card-gif-button"
-            onClick={() => onOpenImage({ url: link, name: owner ? `GIF · @${owner}` : 'GIF được chia sẻ' })}
+            onClick={() => onOpenImage({ url: link, name: owner ? `GIF · @${owner}` : 'GIF được chia sẻ', isExternal: true })}
             aria-label="Phóng to ảnh GIF"
           >
             <img
               src={link}
               alt={owner ? `GIF từ @${owner}` : 'GIF được chia sẻ'}
               loading="lazy"
+              referrerPolicy="no-referrer"
               onError={() => setGifFailed(true)}
             />
             <span><ImageIcon size={14} aria-hidden="true" /> Mở GIF</span>
@@ -248,7 +256,18 @@ function MessageShareCard({ shareInfo, onOpenImage }) {
         </div>
       )}
 
-      {classified.isDirectImage && gifFailed && (
+      {classified.isDirectImage && link && !allowExternalMediaPreview && (
+        <div className="share-card-privacy-row">
+          <p className="share-card-note">Xem trước ảnh/GIF từ mạng ngoài đang tắt để bảo vệ quyền riêng tư.</p>
+          {onOpenSettings && (
+            <button type="button" className="share-card-settings-link" onClick={onOpenSettings}>
+              Mở Cài đặt
+            </button>
+          )}
+        </div>
+      )}
+
+      {allowExternalMediaPreview && classified.isDirectImage && gifFailed && (
         <p className="share-card-note">Không tải được ảnh GIF xem trước (cần kết nối mạng hoặc liên kết đã hết hạn).</p>
       )}
 
@@ -415,7 +434,17 @@ function messageDomId(message, index) {
   return `transcript-message-${index}`;
 }
 
-function MessageRow({ message, index, conversationId, previousDay, highlighted, participantIndex, onOpenImage }) {
+function MessageRow({
+  message,
+  index,
+  conversationId,
+  previousDay,
+  highlighted,
+  participantIndex,
+  onOpenImage,
+  allowExternalMediaPreview = false,
+  onOpenSettings,
+}) {
   const timestamp = Number(message.timestamp_ms);
   const day = transcriptDayKey(timestamp);
   const attachments = attachmentsFor(message);
@@ -446,7 +475,12 @@ function MessageRow({ message, index, conversationId, previousDay, highlighted, 
           </p>
         )}
         {shareInfo && (
-          <MessageShareCard shareInfo={shareInfo} onOpenImage={onOpenImage} />
+          <MessageShareCard
+            shareInfo={shareInfo}
+            onOpenImage={onOpenImage}
+            allowExternalMediaPreview={allowExternalMediaPreview}
+            onOpenSettings={onOpenSettings}
+          />
         )}
         {!!contentUrls.length && (
           <div className="content-link-cards">
@@ -499,7 +533,16 @@ function SearchResult({ message, index, onJump, participantIndex }) {
   );
 }
 
-export default function MessageViewerModal({ conversation, messages = [], initialDate, initialMessageId, onClose }) {
+export default function MessageViewerModal({
+  conversation,
+  messages = [],
+  initialDate,
+  initialMessageId,
+  allowExternalMediaPreview = false,
+  onOpenSettings,
+  focusTrapActive = true,
+  onClose,
+}) {
   const dialogRef = useRef(null);
   const searchInputRef = useRef(null);
   const scrollContainerRef = useRef(null);
@@ -888,6 +931,7 @@ export default function MessageViewerModal({ conversation, messages = [], initia
 
   useModalFocus(dialogRef, {
     initialFocusRef: searchInputRef,
+    active: focusTrapActive,
     onEscape: () => {
       if (lightbox) setLightbox(null);
       else onClose?.();
@@ -972,6 +1016,17 @@ export default function MessageViewerModal({ conversation, messages = [], initia
           </div>
           <div className="viewer-header-actions">
             <span className="viewer-privacy"><ShieldCheck size={15} aria-hidden="true" /> Chỉ trên thiết bị</span>
+            {onOpenSettings && (
+              <button
+                className="viewer-settings-button"
+                type="button"
+                aria-label="Mở cài đặt"
+                title="Cài đặt"
+                onClick={onOpenSettings}
+              >
+                <Settings size={18} aria-hidden="true" />
+              </button>
+            )}
             <button className="viewer-close-button" type="button" aria-label="Đóng hội thoại" onClick={close}><X size={20} aria-hidden="true" /></button>
           </div>
         </header>
@@ -1189,6 +1244,8 @@ export default function MessageViewerModal({ conversation, messages = [], initia
                   highlighted={highlightId === key}
                   participantIndex={participantColorMap.get(message.sender_name) ?? 0}
                   onOpenImage={setLightbox}
+                  allowExternalMediaPreview={allowExternalMediaPreview}
+                  onOpenSettings={onOpenSettings}
                 />
               );
             })}
@@ -1209,7 +1266,7 @@ export default function MessageViewerModal({ conversation, messages = [], initia
         {lightbox && (
           <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={`Ảnh ${lightbox.name}`} onMouseDown={(event) => { if (event.target === event.currentTarget) setLightbox(null); }}>
             <button type="button" aria-label="Đóng ảnh" onClick={() => setLightbox(null)}><X size={20} /></button>
-            <img src={lightbox.url} alt={lightbox.name} />
+            <img src={lightbox.url} alt={lightbox.name} referrerPolicy={lightbox.isExternal ? 'no-referrer' : undefined} />
             <span>{lightbox.name}</span>
           </div>
         )}

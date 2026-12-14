@@ -8,10 +8,12 @@ import HabitTimeCard from './components/cards/HabitTimeCard.jsx';
 import TopWordsCard from './components/cards/TopWordsCard.jsx';
 import MemoriesCalendarView from './components/cards/MemoriesCalendarView.jsx';
 import MessageViewerModal from './components/MessageViewerModal.jsx';
+import SettingsModal from './components/SettingsModal.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 import { getConversations, getMessages, deleteConversation, clearAllData, getStorageInfo, requestPersistentStorage } from './services/db.js';
 import { importMetaZip } from './utils/importFlow.js';
 import { useAnalyzerWorker } from './hooks/useAnalyzerWorker.js';
+import { applyMediaSizeSettings, applyTheme, loadAppSettings, readCurrentTheme, saveAppSettings } from './utils/settings.js';
 
 const TimelineCard = lazy(() => import('./components/cards/TimelineCard.jsx'));
 
@@ -222,6 +224,7 @@ export default function App() {
   const [selectedId, setSelectedId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [messagesConversationId, setMessagesConversationId] = useState(null);
+  const [messagesVersion, setMessagesVersion] = useState(0);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState('');
@@ -231,6 +234,27 @@ export default function App() {
   const [storageInfo, setStorageInfo] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [viewerRequest, setViewerRequest] = useState(null);
+  const [settings, setSettings] = useState(() => loadAppSettings());
+  const [theme, setTheme] = useState(() => readCurrentTheme());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const handleUpdateSettings = (patch) => {
+    setSettings((prev) => saveAppSettings({
+      ...prev,
+      ...patch,
+      mediaSizes: patch?.mediaSizes
+        ? { ...prev.mediaSizes, ...patch.mediaSizes }
+        : prev.mediaSizes,
+    }));
+  };
+
+  const handleThemeChange = (nextTheme) => {
+    setTheme(applyTheme(nextTheme));
+  };
+
+  const handleToggleTheme = () => {
+    handleThemeChange(theme === 'dark' ? 'light' : 'dark');
+  };
 
   const selectedConversation = useMemo(
     () => conversations.find((conversation) => conversation.id === selectedId) || null,
@@ -259,6 +283,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    applyMediaSizeSettings(settings);
+  }, [settings]);
+
+  useEffect(() => {
     let active = true;
     if (!selectedId) {
       setMessages([]);
@@ -274,7 +306,7 @@ export default function App() {
       if (active) setStorageError(error?.message || 'Không thể đọc tin nhắn đã lưu.');
     });
     return () => { active = false; };
-  }, [selectedId]);
+  }, [selectedId, messagesVersion]);
 
   const handleImport = async (file) => {
     setImportError('');
@@ -289,6 +321,7 @@ export default function App() {
       setSelectedId((current) => current && saved.some((conversation) => conversation.id === current)
         ? current
         : saved[0]?.id || null);
+      setMessagesVersion((version) => version + 1);
       // Ask the browser to keep this data out of automatic eviction.
       await requestPersistentStorage();
       await refreshStorageInfo();
@@ -339,7 +372,14 @@ export default function App() {
 
   return (
     <div className={`app-shell${hasConversations ? ' has-conversations' : ''}`}>
-      <Navbar actionSlot={inputAction} onToggleSidebar={() => setSidebarOpen(true)} showMenu={hasConversations} />
+      <Navbar
+        actionSlot={inputAction}
+        onToggleSidebar={() => setSidebarOpen(true)}
+        showMenu={hasConversations}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
       {hasConversations ? (
         <div className="workspace-layout">
           <Sidebar
@@ -395,6 +435,9 @@ export default function App() {
                 messages={selectedMessages}
                 initialDate={viewerRequest.initialDate}
                 initialMessageId={viewerRequest.initialMessageId}
+                allowExternalMediaPreview={settings.allowExternalMediaPreview}
+                onOpenSettings={() => setSettingsOpen(true)}
+                focusTrapActive={!settingsOpen}
                 onClose={() => setViewerRequest(null)}
               />
             </ErrorBoundary>
@@ -408,6 +451,18 @@ export default function App() {
             <span>Instagram · Messenger</span>
           </footer>
         </>
+      )}
+      {settingsOpen && (
+        <SettingsModal
+          settings={settings}
+          onUpdateSettings={handleUpdateSettings}
+          theme={theme}
+          onThemeChange={handleThemeChange}
+          storageInfo={storageInfo}
+          hasConversations={hasConversations}
+          onClearAll={handleClearAllData}
+          onClose={() => setSettingsOpen(false)}
+        />
       )}
     </div>
   );

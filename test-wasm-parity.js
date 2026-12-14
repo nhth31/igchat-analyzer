@@ -163,6 +163,26 @@ test('Dual-run Parity & Benchmark: All 4 Modules (JS vs Rust WASM)', async () =>
     { query: '', options: { hasMediaOnly: true } },
   ];
 
+  // Non-BMP / surrogate pair exactWord parity (e.g. mathematical bold letters & emoji)
+  const nonBmpMsgs = [
+    { sender_name: 'Hoàng', content: 'Xin chào 𝐀𝐁 và 😊 nhé', timestamp_ms: ts(8, 10, 0) },
+    { sender_name: 'Linh', content: 'Ghép liền 𝐗𝐀𝐁𝐘 không khớp từ', timestamp_ms: ts(8, 10, 5) },
+  ];
+  const nonBmpEngine = createSearchEngine(nonBmpMsgs);
+  for (const query of ['𝐀𝐁', '😊', 'chào']) {
+    const opts = { matchMode: 'exactWord', caseSensitive: false };
+    const jsRes = searchTranscriptJs(nonBmpMsgs, query, opts);
+    const wasmRes = searchTranscriptWasm(nonBmpMsgs, query, opts);
+    const engRes = nonBmpEngine.search(query, opts);
+    assert.strictEqual(wasmRes.length, jsRes.length, `Non-BMP stateless parity mismatch for "${query}"`);
+    assert.strictEqual(engRes.length, jsRes.length, `Non-BMP engine parity mismatch for "${query}"`);
+    for (let i = 0; i < jsRes.length; i++) {
+      assert.strictEqual(wasmRes[i], jsRes[i]);
+      assert.strictEqual(nonBmpMsgs[engRes[i]], jsRes[i]);
+    }
+  }
+  nonBmpEngine.free();
+
   const engine = createSearchEngine(testMessages);
   assert.ok(engine, 'Search engine must initialize');
   assert.strictEqual(engine.has_raw(), false, 'from_packed should defer haystacks_raw until caseSensitive search');

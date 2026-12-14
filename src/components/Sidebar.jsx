@@ -1,25 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, MessageSquare, Search, X } from 'lucide-react';
 import { getSyncStatusMeta } from '../services/db.js';
+import { formatStorageBytes } from '../utils/settings.js';
 
 const LAST_ACTIVITY_FORMATTER = new Intl.DateTimeFormat('vi-VN', { day: 'numeric', month: 'short', year: 'numeric' });
 
 function formatLastActivity(timestamp) {
   if (!timestamp) return 'Chưa có tin nhắn';
   return LAST_ACTIVITY_FORMATTER.format(new Date(timestamp));
-}
-
-function formatBytes(bytes) {
-  const value = Number(bytes) || 0;
-  if (value < 1024) return `${value} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let scaled = value / 1024;
-  let unit = 0;
-  while (scaled >= 1024 && unit < units.length - 1) {
-    scaled /= 1024;
-    unit += 1;
-  }
-  return `${scaled.toLocaleString('vi-VN', { maximumFractionDigits: scaled >= 10 ? 0 : 1 })} ${units[unit]}`;
 }
 
 export default function Sidebar({
@@ -181,7 +169,7 @@ export default function Sidebar({
         <div className="sidebar-footnote">
           <span className="local-indicator" aria-hidden="true" />
           <div className="sidebar-storage">
-            <span>Lưu cục bộ trên thiết bị{storageInfo?.usage ? ` · ${formatBytes(storageInfo.usage)}` : ''}</span>
+            <span>Lưu cục bộ trên thiết bị{storageInfo?.usage ? ` · ${formatStorageBytes(storageInfo.usage)}` : ''}</span>
             {onClearAll && (confirmClear ? (
               <div className="sidebar-clear-confirm" role="group" aria-label="Xác nhận xóa toàn bộ dữ liệu">
                 <span>Xóa tất cả dữ liệu?</span>
