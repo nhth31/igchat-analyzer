@@ -3,6 +3,7 @@ import { ShieldCheck } from 'lucide-react';
 import Navbar from './components/Navbar.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import UploadZone from './components/UploadZone.jsx';
+import MobileBottomNav from './components/MobileBottomNav.jsx';
 import OverviewStats from './components/cards/OverviewStats.jsx';
 import HabitTimeCard from './components/cards/HabitTimeCard.jsx';
 import TopWordsCard from './components/cards/TopWordsCard.jsx';
@@ -10,8 +11,9 @@ import MemoriesCalendarView from './components/cards/MemoriesCalendarView.jsx';
 import MessageViewerModal from './components/MessageViewerModal.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
-import { getConversations, getMessages, deleteConversation, clearAllData, getStorageInfo, requestPersistentStorage } from './services/db.js';
+import { getConversations, getMessages, deleteConversation, clearAllData, getStorageInfo, requestPersistentStorage, importConversations } from './services/db.js';
 import { importMetaZip } from './utils/importFlow.js';
+import { createSampleDataset } from './utils/sampleDataset.js';
 import { useAnalyzerWorker } from './hooks/useAnalyzerWorker.js';
 import { applyMediaSizeSettings, applyTheme, loadAppSettings, readCurrentTheme, saveAppSettings } from './utils/settings.js';
 
@@ -27,15 +29,25 @@ const IMPORT_PHASES = {
   saving: ['Đang lưu hội thoại cục bộ', 'Không đóng trang trong khi dữ liệu đang được lưu.'],
 };
 
-function ImportFeedback({ summary, error, phase }) {
+function ImportFeedback({ summary, error, phase, onDismiss }) {
   if (error) {
-    return <div className="import-feedback is-error" role="alert"><strong>Không thể nhập ZIP</strong><span>{error}</span></div>;
+    return (
+      <div className="import-feedback is-error" role="alert">
+        <div className="import-feedback-head">
+          <strong>Không thể nhập ZIP</strong>
+          {onDismiss && <button type="button" className="import-feedback-dismiss" aria-label="Đóng thông báo" onClick={onDismiss}>✕</button>}
+        </div>
+        <span>{error}</span>
+      </div>
+    );
   }
   if (phase && phase !== 'done') {
     const [title, note] = IMPORT_PHASES[phase] || IMPORT_PHASES.saving;
     return (
       <div className="import-feedback is-progress" role="status" aria-live="polite">
-        <strong>{title}</strong>
+        <div className="import-feedback-head">
+          <strong>{title}</strong>
+        </div>
         <span>{note}</span>
       </div>
     );
@@ -51,7 +63,10 @@ function ImportFeedback({ summary, error, phase }) {
 
   return (
     <div className={`import-feedback${errors.length || failures ? ' has-warnings' : ' is-success'}`} role="status" aria-live="polite">
-      <strong>{failures ? 'Đã nhập một phần' : imported + updated ? 'Nhập ZIP hoàn tất' : 'Chưa có dữ liệu được nhập'}</strong>
+      <div className="import-feedback-head">
+        <strong>{failures ? 'Đã nhập một phần' : imported + updated ? 'Nhập ZIP hoàn tất' : 'Chưa có dữ liệu được nhập'}</strong>
+        {onDismiss && <button type="button" className="import-feedback-dismiss" aria-label="Đóng thông báo" onClick={onDismiss}>✕</button>}
+      </div>
       <span>{message} {Number(summary.duplicates || 0) > 0 && `${Number(summary.duplicates).toLocaleString('vi-VN')} tin nhắn đã có sẵn.`}</span>
       {!!errors.length && (
         <details className="import-errors">
@@ -69,7 +84,7 @@ function ImportFeedback({ summary, error, phase }) {
   );
 }
 
-function FirstLaunch({ inputRef, onFile, busy, summary, error, phase }) {
+function FirstLaunch({ inputRef, onFile, onLoadSample, busy, summary, error, phase }) {
   return (
     <main id="home" className="welcome-main">
       <section className="welcome-copy" aria-labelledby="welcome-title">
@@ -79,7 +94,7 @@ function FirstLaunch({ inputRef, onFile, busy, summary, error, phase }) {
           Xem lại nhịp nhắn tin, những ngày đáng nhớ và toàn bộ câu chuyện gốc —
           ngay trên máy của bạn.
         </p>
-        <UploadZone inputRef={inputRef} onFile={onFile} busy={busy} />
+        <UploadZone inputRef={inputRef} onFile={onFile} onLoadSample={onLoadSample} busy={busy} />
         <p className="file-hint">Instagram hoặc Messenger · Không cần giải nén</p>
         <ImportFeedback summary={summary} error={error} phase={phase} />
       </section>
@@ -95,7 +110,7 @@ function FirstLaunch({ inputRef, onFile, busy, summary, error, phase }) {
   );
 }
 
-function ConversationOverview({ conversation, messages, onOpenSidebar, onSelectDate, onSelectMessage, onOpenTranscript, onDelete }) {
+function ConversationOverview({ conversation, messages, currentView = 'overview', onChangeView, onOpenSidebar, onSelectDate, onSelectMessage, onOpenTranscript, onDelete }) {
   const participantList = conversation.participants || EMPTY_PARTICIPANTS;
   const participants = useMemo(
     () => participantList.map((item) => typeof item === 'string' ? item : item?.name).filter(Boolean),
@@ -105,7 +120,6 @@ function ConversationOverview({ conversation, messages, onOpenSidebar, onSelectD
     ? new Intl.DateTimeFormat('vi-VN', { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(conversation.lastTimestamp))
     : 'Chưa có mốc hoạt động';
 
-  const [currentView, setCurrentView] = useState('overview');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const { stats, vocabulary, isLoading } = useAnalyzerWorker(messages, participantList);
 
@@ -130,7 +144,7 @@ function ConversationOverview({ conversation, messages, onOpenSidebar, onSelectD
                 role="tab"
                 aria-selected={currentView === 'overview'}
                 className={`view-mode-tab${currentView === 'overview' ? ' is-active' : ''}`}
-                onClick={() => setCurrentView('overview')}
+                onClick={() => onChangeView?.('overview')}
               >
                 Tổng quan
               </button>
@@ -139,7 +153,7 @@ function ConversationOverview({ conversation, messages, onOpenSidebar, onSelectD
                 role="tab"
                 aria-selected={currentView === 'memories'}
                 className={`view-mode-tab${currentView === 'memories' ? ' is-active' : ''}`}
-                onClick={() => setCurrentView('memories')}
+                onClick={() => onChangeView?.('memories')}
               >
                 Lịch kỷ niệm
               </button>
@@ -182,7 +196,7 @@ function ConversationOverview({ conversation, messages, onOpenSidebar, onSelectD
           </div>
         ) : (
           <ErrorBoundary
-            onReset={() => setCurrentView('overview')}
+            onReset={() => onChangeView?.('overview')}
             fallback={({ error, reset }) => (
               <div className="dashboard-content">
                 <section className="dashboard-empty-state" role="alert" style={{ borderStyle: 'solid' }}>
@@ -233,6 +247,7 @@ export default function App() {
   const [storageError, setStorageError] = useState('');
   const [storageInfo, setStorageInfo] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [currentView, setCurrentView] = useState('overview');
   const [viewerRequest, setViewerRequest] = useState(null);
   const [settings, setSettings] = useState(() => loadAppSettings());
   const [theme, setTheme] = useState(() => readCurrentTheme());
@@ -308,6 +323,19 @@ export default function App() {
     return () => { active = false; };
   }, [selectedId, messagesVersion]);
 
+  const finalizeImport = async (result) => {
+    setImportSummary(result);
+    const saved = await getConversations();
+    setConversations(saved);
+    setSelectedId((current) => current && saved.some((conversation) => conversation.id === current)
+      ? current
+      : saved[0]?.id || null);
+    setMessagesVersion((version) => version + 1);
+    // Ask the browser to keep this data out of automatic eviction.
+    await requestPersistentStorage();
+    await refreshStorageInfo();
+  };
+
   const handleImport = async (file) => {
     setImportError('');
     setImportSummary(null);
@@ -315,18 +343,25 @@ export default function App() {
     setPhase('reading');
     try {
       const result = await importMetaZip(file, { onPhase: setPhase });
-      setImportSummary(result);
-      const saved = await getConversations();
-      setConversations(saved);
-      setSelectedId((current) => current && saved.some((conversation) => conversation.id === current)
-        ? current
-        : saved[0]?.id || null);
-      setMessagesVersion((version) => version + 1);
-      // Ask the browser to keep this data out of automatic eviction.
-      await requestPersistentStorage();
-      await refreshStorageInfo();
+      await finalizeImport(result);
     } catch (error) {
       setImportError(error?.message || 'Có lỗi khi đọc hoặc lưu tệp ZIP. Dữ liệu đã lưu trước đó vẫn được giữ nguyên.');
+    } finally {
+      setBusy(false);
+      setPhase('');
+    }
+  };
+
+  const handleLoadSample = async () => {
+    setImportError('');
+    setImportSummary(null);
+    setBusy(true);
+    setPhase('saving');
+    try {
+      const result = await importConversations(createSampleDataset());
+      await finalizeImport(result);
+    } catch (error) {
+      setImportError(error?.message || 'Không thể tải dữ liệu mẫu.');
     } finally {
       setBusy(false);
       setPhase('');
@@ -382,12 +417,31 @@ export default function App() {
       />
       {hasConversations ? (
         <div className="workspace-layout">
+          {(importSummary || importError || phase || storageError) && (
+            <div className="workspace-toast-region" aria-live="polite">
+              <ImportFeedback
+                summary={importSummary}
+                error={importError}
+                phase={phase}
+                onDismiss={() => {
+                  setImportSummary(null);
+                  setImportError('');
+                }}
+              />
+              {storageError && (
+                <div className="storage-error" role="alert">
+                  <span>{storageError}</span>
+                  <button type="button" className="import-feedback-dismiss" aria-label="Đóng thông báo lỗi" onClick={() => setStorageError('')}>✕</button>
+                </div>
+              )}
+            </div>
+          )}
           <Sidebar
             conversations={conversations}
             selectedId={selectedId}
             query={query}
             onQueryChange={setQuery}
-            onSelect={(id) => { setSelectedId(id); setSidebarOpen(false); setViewerRequest(null); }}
+            onSelect={(id) => { setSelectedId(id); setSidebarOpen(false); setViewerRequest(null); setCurrentView('overview'); }}
             onClose={() => setSidebarOpen(false)}
             open={sidebarOpen}
             storageInfo={storageInfo}
@@ -397,6 +451,8 @@ export default function App() {
             <ConversationOverview
               conversation={selectedConversation}
               messages={selectedMessages}
+              currentView={currentView}
+              onChangeView={setCurrentView}
               onOpenSidebar={() => setSidebarOpen(true)}
               onSelectDate={(date) => setViewerRequest({ conversationId: selectedConversation.id, initialDate: date })}
               onSelectMessage={(messageId) => setViewerRequest({ conversationId: selectedConversation.id, initialMessageId: messageId })}
@@ -404,8 +460,6 @@ export default function App() {
               onDelete={handleDeleteConversation}
             />
           )}
-          <ImportFeedback summary={importSummary} error={importError} phase={phase} />
-          {storageError && <div className="storage-error" role="alert">{storageError}</div>}
           {viewerRequest?.conversationId === selectedConversation?.id && (
             <ErrorBoundary
               onReset={() => setViewerRequest(null)}
@@ -445,12 +499,28 @@ export default function App() {
         </div>
       ) : (
         <>
-          <FirstLaunch inputRef={inputRef} onFile={handleImport} busy={busy} summary={importSummary} error={importError || storageError} phase={phase} />
+          <FirstLaunch inputRef={inputRef} onFile={handleImport} onLoadSample={handleLoadSample} busy={busy} summary={importSummary} error={importError || storageError} phase={phase} />
           <footer className="welcome-footer">
             <span>Hồi âm</span>
             <span>Instagram · Messenger</span>
           </footer>
         </>
+      )}
+      {hasConversations && selectedConversation && (
+        <MobileBottomNav
+          currentView={currentView}
+          onChangeView={(nextView) => {
+            setCurrentView(nextView);
+            setSidebarOpen(false);
+          }}
+          onOpenSidebar={() => setSidebarOpen((prev) => !prev)}
+          sidebarOpen={sidebarOpen}
+          onOpenTranscript={() => {
+            setSidebarOpen(false);
+            setViewerRequest({ conversationId: selectedConversation.id });
+          }}
+          hasStats={selectedMessages.length > 0}
+        />
       )}
       {settingsOpen && (
         <SettingsModal

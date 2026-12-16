@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, MessageSquare, Search, X } from 'lucide-react';
 import { getSyncStatusMeta } from '../services/db.js';
 import { formatStorageBytes } from '../utils/settings.js';
+import { useIsMobile } from '../hooks/useMobileViewport.js';
+import { useSwipeDismiss } from '../hooks/useSwipeDismiss.js';
 
 const LAST_ACTIVITY_FORMATTER = new Intl.DateTimeFormat('vi-VN', { day: 'numeric', month: 'short', year: 'numeric' });
 
@@ -22,7 +24,7 @@ export default function Sidebar({
   onClearAll,
 }) {
   const sidebarRef = useRef(null);
-  const [isMobile, setIsMobile] = useState(false);
+  const isMobile = useIsMobile();
   const [confirmClear, setConfirmClear] = useState(false);
   const [sortBy, setSortBy] = useState(() => {
     try {
@@ -69,16 +71,33 @@ export default function Sidebar({
   }, [filtered, sortBy]);
 
   useEffect(() => {
-    const media = window.matchMedia('(max-width: 720px)');
-    const update = () => setIsMobile(media.matches);
-    update();
-    media.addEventListener?.('change', update);
-    return () => media.removeEventListener?.('change', update);
-  }, []);
-
-  useEffect(() => {
     if (sidebarRef.current) sidebarRef.current.inert = isMobile && !open;
   }, [isMobile, open]);
+
+  useEffect(() => {
+    if (!isMobile || !open) return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose?.();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isMobile, open, onClose]);
+
+  const swipeDismiss = useSwipeDismiss({
+    direction: 'left',
+    enabled: isMobile && open,
+    onDismiss: onClose,
+  });
 
   return (
     <>
@@ -88,6 +107,8 @@ export default function Sidebar({
         aria-label="Danh sách hội thoại"
         aria-hidden={isMobile && !open ? 'true' : undefined}
         ref={sidebarRef}
+        {...swipeDismiss.handlers}
+        style={swipeDismiss.dragStyle}
       >
         <div className="sidebar-heading">
           <div>

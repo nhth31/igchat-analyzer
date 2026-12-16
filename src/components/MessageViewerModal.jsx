@@ -23,6 +23,8 @@ import {
 import { getMedia } from '../services/db.js';
 import { initWasm, isWasmReady } from '../wasm/loader.js';
 import { useModalFocus } from '../hooks/useModalFocus.js';
+import { useIsMobile } from '../hooks/useMobileViewport.js';
+import { useSwipeDismiss } from '../hooks/useSwipeDismiss.js';
 import { fileName, mediaKind } from '../utils/mediaExtractor.js';
 import { isReactionMessage } from '../utils/statsCalculator.js';
 import { isSystemMessageText } from '../utils/wordAnalysis.js';
@@ -357,7 +359,7 @@ function StickerReactionChip({ conversationId, group, onOpenImage }) {
         type="button"
         ref={containerRef}
         className="reaction-chip is-sticker"
-        onClick={() => onOpenImage({ url, name: `Sticker phản hồi (${actorsLabel})` })}
+        onClick={() => onOpenImage({ url, name: `Sticker phản hồi (${actorsLabel})`, detail: baseTooltip })}
         title={baseTooltip}
         aria-label={`Sticker cảm xúc từ ${actorsLabel}`}
       >
@@ -386,7 +388,7 @@ function StickerReactionChip({ conversationId, group, onOpenImage }) {
   );
 }
 
-function MessageReactions({ conversationId, reactions, onOpenImage }) {
+function MessageReactions({ conversationId, reactions, onOpenImage, onInspectReaction }) {
   if (!reactions.length) return null;
   return (
     <div className="message-reactions" aria-label="Cảm xúc">
@@ -403,16 +405,18 @@ function MessageReactions({ conversationId, reactions, onOpenImage }) {
         }
         const actorsLabel = formatReactionActors(group.entries);
         return (
-          <span
+          <button
+            type="button"
             key={group.key}
             className="reaction-chip is-emoji"
             title={formatReactionTooltip(group.entries)}
-            aria-label={`${group.emoji} từ ${actorsLabel}`}
+            aria-label={`${group.emoji} từ ${actorsLabel} — chạm để xem chi tiết`}
+            onClick={() => onInspectReaction?.({ emoji: group.emoji, entries: group.entries })}
           >
             <span className="reaction-emoji" aria-hidden="true">{group.emoji}</span>
             {group.entries.length > 1 && <span className="reaction-count">{group.entries.length}</span>}
             <span className="reaction-actors">{actorsLabel}</span>
-          </span>
+          </button>
         );
       })}
     </div>
@@ -442,6 +446,7 @@ function MessageRow({
   highlighted,
   participantIndex,
   onOpenImage,
+  onInspectReaction,
   allowExternalMediaPreview = false,
   onOpenSettings,
 }) {
@@ -511,6 +516,7 @@ function MessageRow({
           conversationId={conversationId}
           reactions={reactions}
           onOpenImage={onOpenImage}
+          onInspectReaction={onInspectReaction}
         />
       </article>
     </>
@@ -603,6 +609,9 @@ export default function MessageViewerModal({
   });
   const [highlightId, setHighlightId] = useState('');
   const [lightbox, setLightbox] = useState(null);
+  const [activeReactionDetail, setActiveReactionDetail] = useState(null);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const isMobile = useIsMobile();
 
   // Bộ lọc tìm kiếm nâng cao
   const [showAdvanceSearch, setShowAdvanceSearch] = useState(false);
@@ -930,12 +939,19 @@ export default function MessageViewerModal({
   };
 
   useModalFocus(dialogRef, {
-    initialFocusRef: searchInputRef,
+    initialFocusRef: isMobile ? undefined : searchInputRef,
     active: focusTrapActive,
     onEscape: () => {
       if (lightbox) setLightbox(null);
+      else if (activeReactionDetail) setActiveReactionDetail(null);
       else onClose?.();
     },
+  });
+
+  const lightboxSwipe = useSwipeDismiss({
+    direction: 'down',
+    enabled: Boolean(lightbox),
+    onDismiss: () => setLightbox(null),
   });
 
   useEffect(() => () => {
@@ -1002,8 +1018,21 @@ export default function MessageViewerModal({
     }
   };
 
+  const handleToggleMobileSearch = () => {
+    setMobileSearchOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        window.requestAnimationFrame(() => searchInputRef.current?.focus());
+      } else {
+        setShowAdvanceSearch(false);
+      }
+      return next;
+    });
+  };
+
   const visibleMessages = sortedMessages.slice(visibleStart, visibleEnd);
   const dayBeforeStart = visibleStart > 0 ? transcriptDayKey(sortedMessages[visibleStart - 1]?.timestamp_ms) : '';
+  const showMobileSearchRow = mobileSearchOpen || hasSearchIntent;
 
   return (
     <div className="viewer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
@@ -1015,6 +1044,16 @@ export default function MessageViewerModal({
             <span>{sortedMessages.length.toLocaleString('vi-VN')} tin nhắn</span>
           </div>
           <div className="viewer-header-actions">
+            <button
+              type="button"
+              className={`viewer-search-toggle-button${showMobileSearchRow ? ' is-open' : ''}${hasSearchIntent || isFilterActive ? ' is-active' : ''}`}
+              aria-label={showMobileSearchRow ? 'Ẩn thanh tìm kiếm' : 'Mở tìm kiếm trong hội thoại'}
+              aria-expanded={showMobileSearchRow}
+              onClick={handleToggleMobileSearch}
+            >
+              <Search size={18} aria-hidden="true" />
+              {(hasSearchIntent || isFilterActive) && <span className="filter-active-dot" aria-hidden="true" />}
+            </button>
             <span className="viewer-privacy"><ShieldCheck size={15} aria-hidden="true" /> Chỉ trên thiết bị</span>
             {onOpenSettings && (
               <button
@@ -1031,7 +1070,7 @@ export default function MessageViewerModal({
           </div>
         </header>
 
-        <div className="viewer-toolbar">
+        <div className={`viewer-toolbar${showMobileSearchRow ? ' is-mobile-search-open' : ''}`}>
           <div className="viewer-toolbar-main">
             <div className="viewer-toolbar-left">
               <label className="viewer-search">
@@ -1049,6 +1088,21 @@ export default function MessageViewerModal({
                     setMode(value.trim() || searchOptions.sender || searchOptions.hasMediaOnly ? 'search' : 'context');
                   }}
                 />
+                {query && (
+                  <button
+                    type="button"
+                    className="viewer-search-clear"
+                    aria-label="Xóa từ khóa tìm kiếm"
+                    onClick={() => {
+                      setQuery('');
+                      setReturnedFromSearch(false);
+                      if (!searchOptions.sender && !searchOptions.hasMediaOnly) setMode('context');
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    <X size={15} aria-hidden="true" />
+                  </button>
+                )}
                 {hasSearchIntent && (
                   <span className="search-result-count">
                     {isSearching && !results.length ? 'Đang tìm…' : `${resultTotal.toLocaleString('vi-VN')} kết quả`}
@@ -1244,6 +1298,7 @@ export default function MessageViewerModal({
                   highlighted={highlightId === key}
                   participantIndex={participantColorMap.get(message.sender_name) ?? 0}
                   onOpenImage={setLightbox}
+                  onInspectReaction={setActiveReactionDetail}
                   allowExternalMediaPreview={allowExternalMediaPreview}
                   onOpenSettings={onOpenSettings}
                 />
@@ -1263,11 +1318,58 @@ export default function MessageViewerModal({
           </div>
         )}
         <div className="viewer-footer"><span>Dữ liệu chỉ được đọc từ bản xuất đã lưu trên thiết bị.</span><span>Ngày theo múi giờ của thiết bị</span></div>
+        {activeReactionDetail && (
+          <div
+            className="reaction-detail-backdrop"
+            onMouseDown={(event) => { if (event.target === event.currentTarget) setActiveReactionDetail(null); }}
+          >
+            <div className="reaction-detail-sheet" role="dialog" aria-modal="true" aria-label="Chi tiết cảm xúc">
+              <div className="reaction-detail-header">
+                <div className="reaction-detail-title">
+                  <span className="reaction-detail-emoji" aria-hidden="true">{activeReactionDetail.emoji}</span>
+                  <strong>{activeReactionDetail.entries.length} lượt thả cảm xúc</strong>
+                </div>
+                <button
+                  type="button"
+                  className="viewer-close-button"
+                  aria-label="Đóng chi tiết cảm xúc"
+                  onClick={() => setActiveReactionDetail(null)}
+                >
+                  <X size={18} aria-hidden="true" />
+                </button>
+              </div>
+              <ul className="reaction-detail-list">
+                {activeReactionDetail.entries.map((entry, idx) => (
+                  <li key={`${entry.actor}-${idx}`}>
+                    <strong>{entry.actor}</strong>
+                    {entry.timestampMs ? (
+                      <time>{formatTranscriptTime(entry.timestampMs)} · {formatTranscriptDate(entry.timestampMs)}</time>
+                    ) : (
+                      <span>Đã thả cảm xúc</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
         {lightbox && (
-          <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={`Ảnh ${lightbox.name}`} onMouseDown={(event) => { if (event.target === event.currentTarget) setLightbox(null); }}>
+          <div
+            className="image-lightbox"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Ảnh ${lightbox.name}`}
+            onMouseDown={(event) => { if (event.target === event.currentTarget) setLightbox(null); }}
+            {...lightboxSwipe.handlers}
+          >
             <button type="button" aria-label="Đóng ảnh" onClick={() => setLightbox(null)}><X size={20} /></button>
-            <img src={lightbox.url} alt={lightbox.name} referrerPolicy={lightbox.isExternal ? 'no-referrer' : undefined} />
-            <span>{lightbox.name}</span>
+            <img
+              src={lightbox.url}
+              alt={lightbox.name}
+              referrerPolicy={lightbox.isExternal ? 'no-referrer' : undefined}
+              style={lightboxSwipe.dragStyle}
+            />
+            <span>{lightbox.detail ? `${lightbox.name} · ${lightbox.detail.replaceAll('\n', ', ')}` : lightbox.name}</span>
           </div>
         )}
       </section>

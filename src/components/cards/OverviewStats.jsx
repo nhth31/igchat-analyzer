@@ -83,21 +83,29 @@ export default function OverviewStats({ stats, participants = [], onSelectDate }
                 <div className="participant-card-body">
                   <div className="participant-card-stat">
                     <span className="stat-label">Số tin nhắn:</span>
-                    <strong>{Number(count).toLocaleString('vi-VN')} tin</strong>
-                    <span className="stat-sub">({Number(ratio).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%)</span>
+                    <span className="stat-value-group">
+                      <strong>{Number(count).toLocaleString('vi-VN')} tin</strong>
+                      <span className="stat-sub">({Number(ratio).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%)</span>
+                    </span>
                   </div>
                   <div className="participant-card-stat">
                     <span className="stat-label">Thời gian phản hồi:</span>
-                    <strong>{respMinutes != null ? `${Number(respMinutes).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} phút` : '—'}</strong>
+                    <span className="stat-value-group">
+                      <strong>{respMinutes != null ? `${Number(respMinutes).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} phút` : '—'}</strong>
+                    </span>
                   </div>
                   <div className="participant-card-stat">
                     <span className="stat-label">Mở lời đầu ngày:</span>
-                    <strong>{initiatorCount.toLocaleString('vi-VN')} lần</strong>
-                    <span className="stat-sub">({Number(initiatorRatio).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%)</span>
+                    <span className="stat-value-group">
+                      <strong>{initiatorCount.toLocaleString('vi-VN')} lần</strong>
+                      <span className="stat-sub">({Number(initiatorRatio).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%)</span>
+                    </span>
                   </div>
                   <div className="participant-card-stat">
                     <span className="stat-label">Độ dài tb:</span>
-                    <strong>{avgWords > 0 ? `${Number(avgWords).toLocaleString('vi-VN')} từ/tin` : '—'}</strong>
+                    <span className="stat-value-group">
+                      <strong>{avgWords > 0 ? `${Number(avgWords).toLocaleString('vi-VN')} từ/tin` : '—'}</strong>
+                    </span>
                   </div>
                 </div>
               </div>

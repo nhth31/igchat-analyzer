@@ -23,6 +23,7 @@ test('first launch explains local processing and offers a Meta ZIP input', async
     './components/Navbar.jsx': () => createElement('header'),
     './components/Sidebar.jsx': () => null,
     './components/UploadZone.jsx': mockedUpload,
+    './components/MobileBottomNav.jsx': () => null,
     './components/MessageViewerModal.jsx': () => null,
     './components/SettingsModal.jsx': () => null,
     './components/ErrorBoundary.jsx': ({ children }) => children,
@@ -39,8 +40,10 @@ test('first launch explains local processing and offers a Meta ZIP input', async
       clearAllData: async () => {},
       getStorageInfo: async () => null,
       requestPersistentStorage: async () => false,
+      importConversations: async () => ({}),
     },
     './utils/importFlow.js': { __esModule: true, importMetaZip: async () => ({}) },
+    './utils/sampleDataset.js': { __esModule: true, createSampleDataset: () => ({ conversations: [], media: [], errors: [] }) },
     './utils/settings.js': {
       __esModule: true,
       applyMediaSizeSettings: () => {},
@@ -208,6 +211,7 @@ test('analyzer.worker processes ANALYZE_ALL and SEARCH payloads with WASM/JS par
 
 test('the app shell loads no third-party fonts or stylesheets', async () => {
   const html = await readFile(new URL('./index.html', import.meta.url), 'utf8');
+  assert.match(html, /viewport-fit=cover/);
   assert.doesNotMatch(html, /fonts\.googleapis\.com|fonts\.gstatic\.com/);
   assert.doesNotMatch(html, /<link[^>]+href="https?:\/\//i);
 
@@ -238,6 +242,8 @@ test('MessageViewerModal renders share cards, inline URLs, and reactions cleanly
     '../services/db.js': { __esModule: true, getMedia: async () => null },
     '../wasm/loader.js': { __esModule: true, initWasm: async () => {}, isWasmReady: () => false },
     '../hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
+    '../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false, useIsCoarsePointer: () => false },
+    '../hooks/useSwipeDismiss.js': { __esModule: true, useSwipeDismiss: () => ({ handlers: {}, dragStyle: undefined, isDragging: false }) },
     '../utils/mediaExtractor.js': await import('./src/utils/mediaExtractor.js'),
     '../utils/statsCalculator.js': await import('./src/utils/statsCalculator.js'),
     '../utils/wordAnalysis.js': await import('./src/utils/wordAnalysis.js'),
@@ -294,6 +300,8 @@ test('MessageViewerModal renders share cards, inline URLs, and reactions cleanly
   assert.match(markup, /href="https:\/\/www\.cgv\.vn\/default\/newsoffer\/"/);
   assert.doesNotMatch(markup, /<img[^>]*giphy\.gif/);
   assert.match(markup, /Mở Cài đặt/);
+  assert.match(markup, /class="viewer-search-toggle-button"/);
+  assert.match(markup, /<button[^>]*class="reaction-chip is-emoji"/);
   assert.match(markup, /Chỉ trên thiết bị<\/span><button class="viewer-settings-button"[^>]*aria-label="Mở cài đặt"[^>]*>.*?<\/button><button class="viewer-close-button"[^>]*aria-label="Đóng hội thoại"/);
 
   const enabledMarkup = renderToStaticMarkup(createElement(MessageViewerModal, {
@@ -328,6 +336,8 @@ test('SettingsModal renders independent size sliders for Sticker (GIF), Sticker,
   });
   const mocks = {
     '../hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
+    '../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false, useIsCoarsePointer: () => false },
+    '../hooks/useSwipeDismiss.js': { __esModule: true, useSwipeDismiss: () => ({ handlers: {}, dragStyle: undefined, isDragging: false }) },
     '../utils/settings.js': await import('./src/utils/settings.js'),
     'lucide-react': mockedIcons,
   };
@@ -355,4 +365,123 @@ test('SettingsModal renders independent size sliders for Sticker (GIF), Sticker,
   assert.match(markup, /id="setting-media-size-video"[^>]*value="500"/);
   assert.match(markup, /Sticker \(GIF\)/);
   assert.match(markup, /Đặt lại mặc định/);
+});
+
+test('UploadZone renders secondary sample data button below primary ZIP button', async () => {
+  const source = await readFile(new URL('./src/components/UploadZone.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const Icon = () => createElement('svg', { 'aria-hidden': true });
+  const mockedIcons = new Proxy({ __esModule: true }, {
+    get(target, prop) {
+      return prop in target ? target[prop] : Icon;
+    },
+  });
+  const localRequire = (id) => (id === 'lucide-react' ? mockedIcons : nodeRequire(id));
+  new Function('require', 'module', 'exports', code)(localRequire, loaded, loaded.exports);
+  const UploadZone = loaded.exports.default;
+
+  const fullMarkup = renderToStaticMarkup(createElement(UploadZone, { onFile: () => {}, onLoadSample: () => {} }));
+  const zipIndex = fullMarkup.indexOf('Chọn tệp ZIP từ Meta');
+  const sampleIndex = fullMarkup.indexOf('Dùng dữ liệu mẫu');
+  assert.ok(zipIndex !== -1, 'Expected primary Meta ZIP button');
+  assert.ok(sampleIndex > zipIndex, 'Expected sample data button below primary ZIP button');
+  assert.match(fullMarkup, /class="upload-sample-action"/);
+
+  const compactMarkup = renderToStaticMarkup(createElement(UploadZone, { compact: true, onFile: () => {}, onLoadSample: () => {} }));
+  assert.doesNotMatch(compactMarkup, /Dùng dữ liệu mẫu/);
+});
+
+test('createSampleDataset generates valid conversations, messages, and media for demo preview', async () => {
+  const { createSampleDataset } = await import('./src/utils/sampleDataset.js');
+  const { calculateConversationStats } = await import('./src/utils/statsCalculator.js');
+  const { analyzeVocabulary } = await import('./src/utils/wordAnalysis.js');
+
+  const dataset = createSampleDataset();
+  assert.ok(Array.isArray(dataset.conversations) && dataset.conversations.length >= 2);
+  assert.ok(Array.isArray(dataset.media) && dataset.media.length >= 3);
+  assert.deepEqual(dataset.errors, []);
+
+  for (const conv of dataset.conversations) {
+    assert.ok(conv.id && conv.title);
+    assert.ok(Array.isArray(conv.messages) && conv.messages.length > 0);
+    const stats = calculateConversationStats(conv.messages, conv.participants);
+    const vocab = analyzeVocabulary(conv.messages);
+    assert.ok(stats.totalMessages > 0);
+    assert.ok(stats.timelineDailyActive.length > 0);
+    assert.ok(vocab.topWords.length > 0);
+  }
+});
+
+test('MobileBottomNav renders 4 mobile navigation actions with ARIA semantics', async () => {
+  const source = await readFile(new URL('./src/components/MobileBottomNav.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const Icon = () => createElement('svg', { 'aria-hidden': true });
+  const mockedIcons = new Proxy({ __esModule: true }, {
+    get(target, prop) {
+      return prop in target ? target[prop] : Icon;
+    },
+  });
+  const localRequire = (id) => (id === 'lucide-react' ? mockedIcons : nodeRequire(id));
+  new Function('require', 'module', 'exports', code)(localRequire, loaded, loaded.exports);
+  const MobileBottomNav = loaded.exports.default;
+
+  const markup = renderToStaticMarkup(createElement(MobileBottomNav, {
+    currentView: 'overview',
+    onChangeView: () => {},
+    onOpenSidebar: () => {},
+    sidebarOpen: false,
+    onOpenTranscript: () => {},
+    hasStats: true,
+  }));
+
+  assert.match(markup, /<nav class="mobile-bottom-nav" aria-label="Điều hướng chính trên di động">/);
+  assert.match(markup, /Hội thoại/);
+  assert.match(markup, /Tổng quan/);
+  assert.match(markup, /Lịch kỷ niệm/);
+  assert.match(markup, /Tin nhắn/);
+  assert.match(markup, /aria-current="page"/);
+});
+
+test('DayMediaModal renders bottom sheet handle and 2-column-ready grid structure', async () => {
+  const source = await readFile(new URL('./src/components/DayMediaModal.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const Icon = () => createElement('svg', { 'aria-hidden': true });
+  const mockedIcons = new Proxy({ __esModule: true }, {
+    get(target, prop) {
+      return prop in target ? target[prop] : Icon;
+    },
+  });
+  const mocks = {
+    '../services/db.js': { __esModule: true, getMediaMany: async () => new Map() },
+    '../hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
+    '../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => true, useIsCoarsePointer: () => true },
+    '../hooks/useSwipeDismiss.js': { __esModule: true, useSwipeDismiss: () => ({ handlers: {}, dragStyle: undefined, isDragging: false }) },
+    '../utils/transcriptSearch.js': await import('./src/utils/transcriptSearch.js'),
+    'lucide-react': mockedIcons,
+  };
+  const localRequire = (id) => mocks[id] || nodeRequire(id);
+  new Function('require', 'module', 'exports', code)(localRequire, loaded, loaded.exports);
+  const DayMediaModal = loaded.exports.default;
+
+  const markup = renderToStaticMarkup(createElement(DayMediaModal, {
+    day: {
+      dayKey: '2026-08-01',
+      dateLabel: '1 tháng 8',
+      mediaList: [
+        { id: 'm1', kind: 'image', path: 'photos/1.jpg', name: '1.jpg', senderName: 'Hiếu', timestamp: 1785542400000 },
+      ],
+    },
+    conversation: { id: 'chat_1', title: 'Test' },
+    onClose: () => {},
+  }));
+
+  assert.match(markup, /class="viewer-backdrop is-sheet-backdrop"/);
+  assert.match(markup, /class="sheet-drag-handle"/);
+  assert.match(markup, /class="day-media-grid"/);
 });

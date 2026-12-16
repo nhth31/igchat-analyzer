@@ -191,43 +191,44 @@ export default function MemoriesCalendarView({ messages = [], conversation, stre
               Âm thanh & Tệp
             </button>
           </div>
-
-          {participantNames.length > 1 && (
-            <div className="memories-sender-select-wrapper">
-              <select
-                className="memories-select"
-                value={senderFilter}
-                onChange={(e) => setSenderFilter(e.target.value)}
-                aria-label="Lọc theo người gửi"
-              >
-                <option value="">Tất cả người gửi</option>
-                {participantNames.map((name) => (
-                  <option key={name} value={name}>{name}</option>
-                ))}
-              </select>
-            </div>
-          )}
         </div>
 
-        <div className="memories-toolbar-right">
-          {filteredMonths.length > 1 && (
-            <div className="memories-month-select-wrapper">
-              <select
-                className="memories-select"
-                onChange={(e) => handleMonthJump(e.target.value)}
-                defaultValue=""
-                aria-label="Nhảy nhanh đến tháng"
-              >
-                <option value="" disabled>Đi tới tháng…</option>
-                {filteredMonths.map((m) => (
-                  <option key={m.monthKey} value={m.monthKey}>
-                    {m.monthLabel} ({m.filteredMediaCount} tệp)
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-        </div>
+        {(participantNames.length > 1 || filteredMonths.length > 1) && (
+          <div className="memories-toolbar-selects">
+            {participantNames.length > 1 && (
+              <div className="memories-sender-select-wrapper">
+                <select
+                  className="memories-select"
+                  value={senderFilter}
+                  onChange={(e) => setSenderFilter(e.target.value)}
+                  aria-label="Lọc theo người gửi"
+                >
+                  <option value="">Tất cả người gửi</option>
+                  {participantNames.map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {filteredMonths.length > 1 && (
+              <div className="memories-month-select-wrapper">
+                <select
+                  className="memories-select"
+                  onChange={(e) => handleMonthJump(e.target.value)}
+                  defaultValue=""
+                  aria-label="Nhảy nhanh đến tháng"
+                >
+                  <option value="" disabled>Đi tới tháng…</option>
+                  {filteredMonths.map((m) => (
+                    <option key={m.monthKey} value={m.monthKey}>
+                      {m.monthLabel} ({m.filteredMediaCount} tệp)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Dòng cuộn các tháng */}

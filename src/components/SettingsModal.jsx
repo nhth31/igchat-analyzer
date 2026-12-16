@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Database, Maximize2, Moon, RotateCcw, ShieldCheck, Sun, Trash2, X } from 'lucide-react';
 import { useModalFocus } from '../hooks/useModalFocus.js';
+import { useIsMobile } from '../hooks/useMobileViewport.js';
+import { useSwipeDismiss } from '../hooks/useSwipeDismiss.js';
 import { DEFAULT_SETTINGS, MEDIA_SIZE_LIMITS, formatStorageBytes, normalizeMediaSizes } from '../utils/settings.js';
 
 const MEDIA_SIZE_CONTROLS = [
@@ -21,12 +23,21 @@ export default function SettingsModal({
   onClose,
 }) {
   const dialogRef = useRef(null);
+  const bodyRef = useRef(null);
   const closeButtonRef = useRef(null);
+  const isMobile = useIsMobile();
   const [confirmClear, setConfirmClear] = useState(false);
 
   useModalFocus(dialogRef, {
     initialFocusRef: closeButtonRef,
     onEscape: onClose,
+  });
+
+  const sheetSwipe = useSwipeDismiss({
+    direction: 'down',
+    enabled: isMobile,
+    scrollRef: bodyRef,
+    onDismiss: onClose,
   });
 
   useEffect(() => {
@@ -46,7 +57,7 @@ export default function SettingsModal({
 
   return (
     <div
-      className="viewer-backdrop settings-backdrop"
+      className="viewer-backdrop settings-backdrop is-sheet-backdrop"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose?.();
       }}
@@ -58,7 +69,10 @@ export default function SettingsModal({
         aria-labelledby="settings-title"
         tabIndex={-1}
         ref={dialogRef}
+        {...sheetSwipe.handlers}
+        style={sheetSwipe.dragStyle}
       >
+        <div className="sheet-drag-handle" aria-hidden="true" />
         <header className="viewer-header settings-header">
           <div className="viewer-title-copy">
             <p className="analysis-kicker">Tùy chọn ứng dụng</p>
@@ -75,7 +89,7 @@ export default function SettingsModal({
           </button>
         </header>
 
-        <div className="settings-body">
+        <div className="settings-body" ref={bodyRef}>
           <section className="settings-section" aria-labelledby="settings-privacy-heading">
             <div className="settings-section-header">
               <ShieldCheck size={16} aria-hidden="true" />

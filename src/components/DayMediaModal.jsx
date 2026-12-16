@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Download, Eye, FileText, Music, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUpRight, ChevronLeft, ChevronRight, Download, Eye, FileText, Music, X } from 'lucide-react';
 import { getMediaMany } from '../services/db.js';
 import { useModalFocus } from '../hooks/useModalFocus.js';
+import { useIsMobile } from '../hooks/useMobileViewport.js';
+import { useSwipeDismiss } from '../hooks/useSwipeDismiss.js';
 import { formatTranscriptDate, formatTranscriptTime } from '../utils/transcriptSearch.js';
 
 // Load media in bounded batches so a day with many large files does not open a
@@ -41,7 +43,7 @@ function DayMediaItem({ item, blob, loaded, onOpenLightbox, onSelectMessage }) {
           <button
             type="button"
             className="day-media-image-button"
-            onClick={() => onOpenLightbox({ url: blobUrl, name: item.name, messageId: item.messageId })}
+            onClick={() => onOpenLightbox(item.id)}
             aria-label={`Phóng to ảnh ${item.name}`}
           >
             <img src={blobUrl} alt={item.name} loading="lazy" />
@@ -101,7 +103,10 @@ function DayMediaItem({ item, blob, loaded, onOpenLightbox, onSelectMessage }) {
 
 export default function DayMediaModal({ day, conversation, onClose, onSelectDate, onSelectMessage }) {
   const dialogRef = useRef(null);
-  const [lightbox, setLightbox] = useState(null);
+  const bodyRef = useRef(null);
+  const isMobile = useIsMobile();
+  const [lightboxItemId, setLightboxItemId] = useState(null);
+  const [lightboxBlobUrl, setLightboxBlobUrl] = useState('');
   const [mediaBlobs, setMediaBlobs] = useState(() => new Map());
   const [mediaLoaded, setMediaLoaded] = useState(false);
   const conversationId = conversation?.id;
@@ -111,6 +116,7 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
     let cancelled = false;
     setMediaLoaded(false);
     setMediaBlobs(new Map());
+    setLightboxItemId(null);
 
     const paths = mediaKey ? mediaKey.split('\u0000') : [];
     if (!conversationId || paths.length === 0) {
@@ -138,11 +144,76 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
     return () => { cancelled = true; };
   }, [conversationId, mediaKey]);
 
+  const imageItems = useMemo(
+    () => (day?.mediaList || []).filter((item) => item.kind === 'image' && mediaBlobs.has(item.path)),
+    [day?.mediaList, mediaBlobs],
+  );
+
+  const lightboxIndex = useMemo(
+    () => (lightboxItemId ? imageItems.findIndex((item) => item.id === lightboxItemId) : -1),
+    [imageItems, lightboxItemId],
+  );
+  const lightboxItem = lightboxIndex >= 0 ? imageItems[lightboxIndex] : null;
+  const canGoPrev = lightboxIndex > 0;
+  const canGoNext = lightboxIndex >= 0 && lightboxIndex < imageItems.length - 1;
+
+  const goPrev = () => {
+    if (canGoPrev) setLightboxItemId(imageItems[lightboxIndex - 1].id);
+  };
+  const goNext = () => {
+    if (canGoNext) setLightboxItemId(imageItems[lightboxIndex + 1].id);
+  };
+
+  useEffect(() => {
+    if (!lightboxItem) {
+      setLightboxBlobUrl('');
+      return undefined;
+    }
+    const blob = mediaBlobs.get(lightboxItem.path);
+    if (!blob) {
+      setLightboxBlobUrl('');
+      return undefined;
+    }
+    const url = URL.createObjectURL(blob);
+    setLightboxBlobUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [lightboxItem, mediaBlobs]);
+
+  useEffect(() => {
+    if (!lightboxItem) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'ArrowLeft' && canGoPrev) {
+        event.preventDefault();
+        setLightboxItemId(imageItems[lightboxIndex - 1].id);
+      } else if (event.key === 'ArrowRight' && canGoNext) {
+        event.preventDefault();
+        setLightboxItemId(imageItems[lightboxIndex + 1].id);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [lightboxItem, canGoPrev, canGoNext, imageItems, lightboxIndex]);
+
   useModalFocus(dialogRef, {
     onEscape: () => {
-      if (lightbox) setLightbox(null);
+      if (lightboxItemId) setLightboxItemId(null);
       else onClose?.();
     },
+  });
+
+  const sheetSwipe = useSwipeDismiss({
+    direction: 'down',
+    enabled: isMobile && !lightboxItem,
+    scrollRef: bodyRef,
+    onDismiss: onClose,
+  });
+
+  const lightboxSwipe = useSwipeDismiss({
+    direction: 'down',
+    enabled: Boolean(lightboxItem),
+    onDismiss: () => setLightboxItemId(null),
+    onSwipeLeft: canGoNext ? goNext : undefined,
+    onSwipeRight: canGoPrev ? goPrev : undefined,
   });
 
   const handleJumpToChat = () => {
@@ -165,8 +236,18 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
   const dateFormatted = formatTranscriptDate(firstTimestamp);
 
   return (
-    <div className="viewer-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.(); }}>
-      <section className="viewer-modal day-media-modal" role="dialog" aria-modal="true" aria-labelledby="day-media-title" ref={dialogRef} tabIndex={-1}>
+    <div className="viewer-backdrop is-sheet-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.(); }}>
+      <section
+        className="viewer-modal day-media-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="day-media-title"
+        ref={dialogRef}
+        tabIndex={-1}
+        {...sheetSwipe.handlers}
+        style={sheetSwipe.dragStyle}
+      >
+        <div className="sheet-drag-handle" aria-hidden="true" />
         <header className="viewer-header">
           <div className="viewer-title-copy">
             <p className="analysis-kicker">Kỷ niệm trong ngày · {day.dateLabel}</p>
@@ -180,7 +261,7 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
           </div>
         </header>
 
-        <div className="day-media-body">
+        <div className="day-media-body" ref={bodyRef}>
           <div className="day-media-grid">
             {day.mediaList.map((item) => (
               <DayMediaItem
@@ -188,7 +269,7 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
                 item={item}
                 blob={mediaBlobs.get(item.path)}
                 loaded={mediaLoaded}
-                onOpenLightbox={setLightbox}
+                onOpenLightbox={setLightboxItemId}
                 onSelectMessage={handleJumpToMessage}
               />
             ))}
@@ -203,26 +284,58 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
           </button>
         </footer>
 
-        {lightbox && (
-          <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={`Ảnh ${lightbox.name}`} onMouseDown={(e) => { if (e.target === e.currentTarget) setLightbox(null); }}>
+        {lightboxItem && lightboxBlobUrl && (
+          <div
+            className="image-lightbox"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Ảnh ${lightboxItem.name}`}
+            onMouseDown={(e) => { if (e.target === e.currentTarget) setLightboxItemId(null); }}
+            {...lightboxSwipe.handlers}
+          >
             <div className="image-lightbox-controls">
-              {lightbox.messageId && (
+              {imageItems.length > 1 && (
+                <span className="image-lightbox-counter" aria-live="polite">
+                  {lightboxIndex + 1} / {imageItems.length}
+                </span>
+              )}
+              {lightboxItem.messageId && (
                 <button
                   type="button"
                   className="image-lightbox-view-btn"
-                  onClick={() => handleJumpToMessage(lightbox.messageId)}
+                  onClick={() => handleJumpToMessage(lightboxItem.messageId)}
                   title="Xem tin nhắn chứa ảnh này"
                 >
                   <Eye size={15} aria-hidden="true" />
                   <span>Xem tin nhắn</span>
                 </button>
               )}
-              <button type="button" aria-label="Đóng ảnh" onClick={() => setLightbox(null)}>
+              <button type="button" aria-label="Đóng ảnh" onClick={() => setLightboxItemId(null)}>
                 <X size={20} />
               </button>
             </div>
-            <img src={lightbox.url} alt={lightbox.name} />
-            <span>{lightbox.name}</span>
+            {canGoPrev && (
+              <button
+                type="button"
+                className="image-lightbox-nav is-prev"
+                aria-label="Ảnh trước"
+                onClick={goPrev}
+              >
+                <ChevronLeft size={22} aria-hidden="true" />
+              </button>
+            )}
+            <img src={lightboxBlobUrl} alt={lightboxItem.name} style={lightboxSwipe.dragStyle} />
+            {canGoNext && (
+              <button
+                type="button"
+                className="image-lightbox-nav is-next"
+                aria-label="Ảnh tiếp theo"
+                onClick={goNext}
+              >
+                <ChevronRight size={22} aria-hidden="true" />
+              </button>
+            )}
+            <span>{lightboxItem.name}</span>
           </div>
         )}
       </section>

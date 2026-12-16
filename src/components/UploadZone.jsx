@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { ArrowDownToLine, LoaderCircle, Upload } from 'lucide-react';
 
-export default function UploadZone({ busy = false, compact = false, inputRef: forwardedRef, onFile }) {
+export default function UploadZone({ busy = false, compact = false, inputRef: forwardedRef, onFile, onLoadSample }) {
   const localRef = useRef(null);
   const [dragging, setDragging] = useState(false);
   const inputRef = forwardedRef || localRef;
@@ -24,7 +24,7 @@ export default function UploadZone({ busy = false, compact = false, inputRef: fo
         ref={inputRef}
         className="sr-only"
         type="file"
-        accept=".zip,application/zip"
+        accept=".zip,application/zip,application/x-zip-compressed"
         aria-label="Chọn tệp ZIP xuất từ Meta"
         disabled={busy}
         onChange={(event) => {
@@ -33,9 +33,15 @@ export default function UploadZone({ busy = false, compact = false, inputRef: fo
         }}
       />
       {compact ? (
-        <button className="compact-upload-button" type="button" disabled={busy} onClick={openPicker}>
+        <button
+          className="compact-upload-button"
+          type="button"
+          disabled={busy}
+          aria-label={busy ? 'Đang nhập tệp ZIP' : 'Nhập tệp ZIP'}
+          onClick={openPicker}
+        >
           {busy ? <LoaderCircle className="spinning" size={16} aria-hidden="true" /> : <Upload size={16} aria-hidden="true" />}
-          <span>{busy ? 'Đang nhập…' : 'Nhập ZIP'}</span>
+          <span className="compact-upload-label">{busy ? 'Đang nhập…' : 'Nhập ZIP'}</span>
         </button>
       ) : (
         <section
@@ -59,10 +65,17 @@ export default function UploadZone({ busy = false, compact = false, inputRef: fo
             <strong>{busy ? 'Đang đọc tệp xuất…' : dragging ? 'Thả tệp ZIP vào đây' : 'Bắt đầu từ bản xuất của bạn'}</strong>
             <span>{busy ? 'Phân tích và lưu trực tiếp trên thiết bị.' : 'Instagram hoặc Messenger · ZIP được đọc ngay trong trình duyệt.'}</span>
           </div>
-          <button className="upload-action" type="button" disabled={busy} onClick={openPicker} onKeyDown={onKeyDown}>
-            <span>{busy ? 'Vui lòng chờ' : 'Chọn tệp ZIP từ Meta'}</span>
-            <Upload size={17} aria-hidden="true" />
-          </button>
+          <div className="upload-actions">
+            <button className="upload-action" type="button" disabled={busy} onClick={openPicker} onKeyDown={onKeyDown}>
+              <span>{busy ? 'Vui lòng chờ' : 'Chọn tệp ZIP từ Meta'}</span>
+              <Upload size={17} aria-hidden="true" />
+            </button>
+            {onLoadSample && (
+              <button className="upload-sample-action" type="button" disabled={busy} onClick={() => onLoadSample()}>
+                Dùng dữ liệu mẫu
+              </button>
+            )}
+          </div>
         </section>
       )}
     </div>
