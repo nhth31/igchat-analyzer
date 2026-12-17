@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { useI18n } from '../../hooks/useI18n.js';
 import { useIsCoarsePointer, useIsMobile } from '../../hooks/useMobileViewport.js';
 import {
   PICKER_WINDOW_SIZE,
@@ -8,11 +9,6 @@ import {
 } from '../../utils/timelineBuckets.js';
 
 const COLORS = ['#4e8f73', '#d97746', '#8a9e70', '#b56b76'];
-const GRANULARITY_UNITS = {
-  daily: 'trong ngày',
-  weekly: 'trong tuần',
-  monthly: 'trong tháng',
-};
 
 function useCurrentTheme() {
   const [theme, setTheme] = useState('dark');
@@ -34,23 +30,23 @@ function useCurrentTheme() {
   return theme;
 }
 
-function TimelineTooltip({ active, payload, label, participants, mode, granularity }) {
+function TimelineTooltip({ active, payload, label, participants, mode, granularity, t, formatNumber }) {
   if (!active || !payload?.length) return null;
   const item = payload[0]?.payload;
-  const unitLabel = GRANULARITY_UNITS[granularity] || GRANULARITY_UNITS.daily;
+  const unitLabel = t(`timeline.unit.${granularity}`);
   return (
     <div className="chart-tooltip">
       <strong>{item?.date || label}</strong>
       <span>
         {mode === 'daily'
-          ? `${Number(item?.daily || 0).toLocaleString('vi-VN')} tin nhắn ${unitLabel}`
-          : `${Number(item?.cumulative || 0).toLocaleString('vi-VN')} tin nhắn tích lũy`}
+          ? t('timeline.tooltipPeriodic', { count: formatNumber(item?.daily || 0), unit: unitLabel })
+          : t('timeline.tooltipCumulative', { count: formatNumber(item?.cumulative || 0) })}
       </span>
       <div className="chart-tooltip-people">
         {participants.map((name, index) => (
           <span key={name}>
             <i style={{ backgroundColor: COLORS[index % COLORS.length] }} />
-            {name}: {Number(item?.[name] || 0).toLocaleString('vi-VN')}
+            {name}: {formatNumber(item?.[name] || 0)}
           </span>
         ))}
       </div>
@@ -59,6 +55,7 @@ function TimelineTooltip({ active, payload, label, participants, mode, granulari
 }
 
 export default function TimelineCard({ data = [], participants = [], onSelectDate }) {
+  const { lang, t, formatNumber } = useI18n();
   const [mode, setMode] = useState('daily');
   const [granularity, setGranularity] = useState(() => defaultTimelineGranularity(data.length));
   const [showZeroDays, setShowZeroDays] = useState(true);
@@ -79,8 +76,8 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
   }, [data]);
 
   const bucketedData = useMemo(
-    () => aggregateTimelineBuckets(data, participants, granularity),
-    [data, participants, granularity],
+    () => aggregateTimelineBuckets(data, participants, granularity, lang),
+    [data, participants, granularity, lang],
   );
 
   const chartData = useMemo(() => {
@@ -138,39 +135,39 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
   const areaStroke = isDark ? '#5bb593' : '#3d7a61';
   const areaStop = isDark ? '#4e8f73' : '#4e8f73';
   const showGranularitySwitch = data.length > 45;
-  const granularityNoun = granularity === 'monthly' ? 'tháng' : granularity === 'weekly' ? 'tuần' : 'ngày';
+  const granularityNoun = t(`timeline.noun.${granularity}`);
 
   return (
     <section className="timeline-card" aria-labelledby="timeline-title">
       <div className="timeline-header">
         <div>
-          <p className="analysis-kicker">Nhịp điệu đối thoại</p>
-          <h2 id="timeline-title">Thời gian kể câu chuyện</h2>
-          <p className="timeline-subtitle">Chọn một mốc thời gian để mở lại những tin nhắn nguyên bản.</p>
+          <p className="analysis-kicker">{t('timeline.kicker')}</p>
+          <h2 id="timeline-title">{t('timeline.title')}</h2>
+          <p className="timeline-subtitle">{t('timeline.subtitle')}</p>
         </div>
         <div className="timeline-header-actions">
           {showGranularitySwitch && (
-            <div className="chart-switch" role="group" aria-label="Gộp mốc thời gian">
+            <div className="chart-switch" role="group" aria-label={t('timeline.granularityAria')}>
               <button
                 type="button"
                 aria-pressed={granularity === 'daily'}
                 onClick={() => { setGranularity('daily'); setPickerLimit(PICKER_WINDOW_SIZE); }}
               >
-                Ngày
+                {t('timeline.daily')}
               </button>
               <button
                 type="button"
                 aria-pressed={granularity === 'weekly'}
                 onClick={() => { setGranularity('weekly'); setPickerLimit(PICKER_WINDOW_SIZE); }}
               >
-                Tuần
+                {t('timeline.weekly')}
               </button>
               <button
                 type="button"
                 aria-pressed={granularity === 'monthly'}
                 onClick={() => { setGranularity('monthly'); setPickerLimit(PICKER_WINDOW_SIZE); }}
               >
-                Tháng
+                {t('timeline.monthly')}
               </button>
             </div>
           )}
@@ -180,14 +177,18 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
               className={`timeline-toggle-zero${showZeroDays ? ' is-active' : ''}`}
               aria-pressed={showZeroDays}
               onClick={() => setShowZeroDays((prev) => !prev)}
-              title="Ẩn hoặc hiện các mốc không có tin nhắn trên biểu đồ"
+              title={t('timeline.toggleZeroTitle')}
             >
-              {showZeroDays ? 'Hiện ngày trống' : 'Ẩn ngày trống'}
+              {showZeroDays ? t('timeline.showZero') : t('timeline.hideZero')}
             </button>
           )}
-          <div className="chart-switch" role="group" aria-label="Cách hiển thị dòng thời gian">
-            <button type="button" aria-pressed={mode === 'daily'} onClick={() => setMode('daily')}>Theo kỳ</button>
-            <button type="button" aria-pressed={mode === 'cumulative'} onClick={() => setMode('cumulative')}>Tích lũy</button>
+          <div className="chart-switch" role="group" aria-label={t('timeline.modeAria')}>
+            <button type="button" aria-pressed={mode === 'daily'} onClick={() => setMode('daily')}>
+              {t('timeline.modePeriodic')}
+            </button>
+            <button type="button" aria-pressed={mode === 'cumulative'} onClick={() => setMode('cumulative')}>
+              {t('timeline.modeCumulative')}
+            </button>
           </div>
         </div>
       </div>
@@ -199,7 +200,9 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
               className="timeline-chart"
               style={innerWidth ? { width: `${innerWidth}px` } : undefined}
               role="img"
-              aria-label={`${mode === 'daily' ? `Biểu đồ số tin nhắn theo ${granularityNoun}` : 'Biểu đồ tin nhắn tích lũy'} với ${chartData.length} ${granularityNoun}`}
+              aria-label={mode === 'daily'
+                ? t('timeline.chartAriaPeriodic', { noun: granularityNoun, count: chartData.length })
+                : t('timeline.chartAriaCumulative', { noun: granularityNoun, count: chartData.length })}
             >
               <ResponsiveContainer width="100%" height="100%">
                 {mode === 'daily' ? (
@@ -207,7 +210,7 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
                     <CartesianGrid vertical={false} stroke={gridStroke} strokeDasharray="3 5" />
                     <XAxis dataKey="shortDate" axisLine={false} tickLine={false} tick={{ fill: tickFill, fontSize: 11 }} minTickGap={isScrollableChart ? 14 : 20} />
                     <YAxis allowDecimals={false} axisLine={false} tickLine={false} tick={{ fill: tickFill, fontSize: 10 }} width={35} />
-                    {!isTouchView && <Tooltip content={<TimelineTooltip participants={participants} mode={mode} granularity={granularity} />} cursor={{ fill: cursorFill }} />}
+                    {!isTouchView && <Tooltip content={<TimelineTooltip participants={participants} mode={mode} granularity={granularity} t={t} formatNumber={formatNumber} />} cursor={{ fill: cursorFill }} />}
                     {participants.map((name, index) => (
                       <Bar key={name} dataKey={name} stackId="daily" fill={COLORS[index % COLORS.length]} radius={index === participants.length - 1 ? [2, 2, 0, 0] : 0} maxBarSize={28} />
                     ))}
@@ -223,7 +226,7 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
                     <CartesianGrid vertical={false} stroke={gridStroke} strokeDasharray="3 5" />
                     <XAxis dataKey="shortDate" axisLine={false} tickLine={false} tick={{ fill: tickFill, fontSize: 11 }} minTickGap={isScrollableChart ? 14 : 20} />
                     <YAxis allowDecimals={false} axisLine={false} tickLine={false} tick={{ fill: tickFill, fontSize: 10 }} width={35} />
-                    {!isTouchView && <Tooltip content={<TimelineTooltip participants={participants} mode={mode} granularity={granularity} />} />}
+                    {!isTouchView && <Tooltip content={<TimelineTooltip participants={participants} mode={mode} granularity={granularity} t={t} formatNumber={formatNumber} />} />}
                     <Area type="monotone" dataKey="cumulative" stroke={areaStroke} strokeWidth={2} fill={`url(#${gradientId})`} activeDot={{ r: 4, strokeWidth: 0, fill: areaStroke }} />
                   </AreaChart>
                 )}
@@ -231,7 +234,7 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
             </div>
           </div>
           {isScrollableChart && (
-            <p className="timeline-scroll-hint">Vuốt ngang biểu đồ để xem thêm · Chạm cột để xem chi tiết</p>
+            <p className="timeline-scroll-hint">{t('timeline.scrollHint')}</p>
           )}
           {isTouchView && selectedDay && (
             <div className="timeline-selected-day" aria-live="polite">
@@ -240,8 +243,8 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
                   <strong>{selectedDay.date}</strong>
                   <span>
                     {mode === 'daily'
-                      ? `${Number(selectedDay.daily || 0).toLocaleString('vi-VN')} tin nhắn`
-                      : `${Number(selectedDay.cumulative || 0).toLocaleString('vi-VN')} tin nhắn tích lũy`}
+                      ? t('timeline.selectedPeriodic', { count: formatNumber(selectedDay.daily || 0) })
+                      : t('timeline.selectedCumulative', { count: formatNumber(selectedDay.cumulative || 0) })}
                   </span>
                 </div>
                 <button
@@ -250,7 +253,7 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
                   disabled={selectedDay.daily === 0}
                   onClick={() => openBucketDate(selectedDay)}
                 >
-                  <span>Mở tin nhắn</span>
+                  <span>{t('timeline.openMessages')}</span>
                   <span aria-hidden="true">↗</span>
                 </button>
               </div>
@@ -259,21 +262,21 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
                   {participants.map((name, index) => (
                     <span key={name}>
                       <i style={{ backgroundColor: COLORS[index % COLORS.length] }} />
-                      {name}: {Number(selectedDay[name] || 0).toLocaleString('vi-VN')}
+                      {name}: {formatNumber(selectedDay[name] || 0)}
                     </span>
                   ))}
                 </div>
               )}
             </div>
           )}
-          <div className="timeline-day-picker" aria-label={`Mở tin nhắn theo ${granularityNoun}`}>
+          <div className="timeline-day-picker" aria-label={t('timeline.pickerAria', { noun: granularityNoun })}>
             {pickerStart > 0 && (
               <button
                 type="button"
                 className="timeline-picker-more"
                 onClick={() => setPickerLimit((prev) => prev + PICKER_WINDOW_SIZE)}
               >
-                ← Xem thêm {Math.min(PICKER_WINDOW_SIZE, pickerStart)} {granularityNoun} cũ hơn
+                {t('timeline.pickerMore', { count: Math.min(PICKER_WINDOW_SIZE, pickerStart), noun: granularityNoun })}
               </button>
             )}
             {visiblePickerItems.map((day) => (
@@ -288,7 +291,9 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
                     openBucketDate(day);
                   }
                 }}
-                title={day.daily === 0 ? `${day.date}: Không có tin nhắn` : `${day.date}: ${day.daily} tin nhắn`}
+                title={day.daily === 0
+                  ? t('timeline.pickerZeroTitle', { date: day.date })
+                  : t('timeline.pickerCountTitle', { date: day.date, count: day.daily })}
               >
                 <span>{day.shortDate}</span><strong>{day.daily}</strong>
               </button>
@@ -296,7 +301,7 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
           </div>
         </>
       ) : (
-        <div className="chart-empty-state">Chưa có tin nhắn đủ điều kiện để tạo dòng thời gian.</div>
+        <div className="chart-empty-state">{t('timeline.empty')}</div>
       )}
     </section>
   );

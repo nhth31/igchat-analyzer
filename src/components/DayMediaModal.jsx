@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, ChevronLeft, ChevronRight, Download, Eye, FileText, Music, X } from 'lucide-react';
 import { getMediaMany } from '../services/db.js';
+import { useI18n } from '../hooks/useI18n.js';
 import { useModalFocus } from '../hooks/useModalFocus.js';
 import { useIsMobile } from '../hooks/useMobileViewport.js';
 import { useSwipeDismiss } from '../hooks/useSwipeDismiss.js';
@@ -11,6 +12,7 @@ import { formatTranscriptDate, formatTranscriptTime } from '../utils/transcriptS
 const MEDIA_BATCH_SIZE = 12;
 
 function DayMediaItem({ item, blob, loaded, onOpenLightbox, onSelectMessage }) {
+  const { locale, t } = useI18n();
   const [blobUrl, setBlobUrl] = useState('');
 
   useEffect(() => {
@@ -30,13 +32,13 @@ function DayMediaItem({ item, blob, loaded, onOpenLightbox, onSelectMessage }) {
       <div className="day-media-preview">
         {state === 'loading' && (
           <div className="day-media-placeholder is-loading">
-            <span>Đang tải…</span>
+            <span>{t('dayMedia.loading')}</span>
           </div>
         )}
         {state === 'missing' && (
           <div className="day-media-placeholder is-missing">
             <FileText size={18} aria-hidden="true" />
-            <span>Tệp không có sẵn</span>
+            <span>{t('dayMedia.missing')}</span>
           </div>
         )}
         {state === 'ready' && item.kind === 'image' && (
@@ -44,7 +46,7 @@ function DayMediaItem({ item, blob, loaded, onOpenLightbox, onSelectMessage }) {
             type="button"
             className="day-media-image-button"
             onClick={() => onOpenLightbox(item.id)}
-            aria-label={`Phóng to ảnh ${item.name}`}
+            aria-label={t('dayMedia.zoomAria', { name: item.name })}
           >
             <img src={blobUrl} alt={item.name} loading="lazy" />
           </button>
@@ -52,7 +54,7 @@ function DayMediaItem({ item, blob, loaded, onOpenLightbox, onSelectMessage }) {
         {state === 'ready' && item.kind === 'video' && (
           <video controls preload="metadata" playsInline aria-label={item.name}>
             <source src={blobUrl} />
-            Trình duyệt không hỗ trợ phát video.
+            {t('common.videoUnsupported')}
           </video>
         )}
         {state === 'ready' && item.kind === 'audio' && (
@@ -63,7 +65,7 @@ function DayMediaItem({ item, blob, loaded, onOpenLightbox, onSelectMessage }) {
             </div>
             <audio controls preload="metadata">
               <source src={blobUrl} />
-              Trình duyệt không hỗ trợ phát âm thanh.
+              {t('common.audioUnsupported')}
             </audio>
           </div>
         )}
@@ -73,7 +75,7 @@ function DayMediaItem({ item, blob, loaded, onOpenLightbox, onSelectMessage }) {
             <div className="day-media-file-info">
               <strong className="truncate">{item.name}</strong>
               <a href={blobUrl} download={item.name} className="day-media-download-link">
-                <Download size={13} aria-hidden="true" /> Tải về
+                <Download size={13} aria-hidden="true" /> {t('dayMedia.download')}
               </a>
             </div>
           </div>
@@ -82,18 +84,18 @@ function DayMediaItem({ item, blob, loaded, onOpenLightbox, onSelectMessage }) {
       <div className="day-media-meta">
         <div className="day-media-meta-info">
           <span className="day-media-sender">{item.senderName}</span>
-          <time className="day-media-time">{formatTranscriptTime(item.timestamp)}</time>
+          <time className="day-media-time">{formatTranscriptTime(item.timestamp, locale)}</time>
         </div>
         {item.messageId && (
           <button
             type="button"
             className="day-media-view-btn"
             onClick={() => onSelectMessage?.(item.messageId)}
-            title="Xem tin nhắn chứa file này"
-            aria-label={`Xem tin nhắn chứa ${item.name}`}
+            title={t('dayMedia.viewMessageTitle')}
+            aria-label={t('dayMedia.viewMessageAria', { name: item.name })}
           >
             <Eye size={12} aria-hidden="true" />
-            <span>Xem</span>
+            <span>{t('dayMedia.viewShort')}</span>
           </button>
         )}
       </div>
@@ -102,6 +104,7 @@ function DayMediaItem({ item, blob, loaded, onOpenLightbox, onSelectMessage }) {
 }
 
 export default function DayMediaModal({ day, conversation, onClose, onSelectDate, onSelectMessage }) {
+  const { locale, t } = useI18n();
   const dialogRef = useRef(null);
   const bodyRef = useRef(null);
   const lightboxRef = useRef(null);
@@ -238,7 +241,7 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
   if (!day) return null;
 
   const firstTimestamp = day.mediaList?.[0]?.timestamp || Date.now();
-  const dateFormatted = formatTranscriptDate(firstTimestamp);
+  const dateFormatted = formatTranscriptDate(firstTimestamp, locale);
 
   return (
     <div className="viewer-backdrop is-sheet-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.(); }}>
@@ -255,12 +258,12 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
         <div className="sheet-drag-handle" aria-hidden="true" />
         <header className="viewer-header">
           <div className="viewer-title-copy">
-            <p className="analysis-kicker">Kỷ niệm trong ngày · {day.dateLabel}</p>
+            <p className="analysis-kicker">{t('dayMedia.kicker', { date: day.dateLabel })}</p>
             <h2 id="day-media-title">{dateFormatted}</h2>
-            <span>{day.mediaList.length} tệp được gửi trong ngày này</span>
+            <span>{t('dayMedia.filesSent', { count: day.mediaList.length })}</span>
           </div>
           <div className="viewer-header-actions">
-            <button className="viewer-close-button" type="button" aria-label="Đóng" onClick={onClose}>
+            <button className="viewer-close-button" type="button" aria-label={t('common.close')} onClick={onClose}>
               <X size={20} aria-hidden="true" />
             </button>
           </div>
@@ -282,9 +285,9 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
         </div>
 
         <footer className="day-media-footer">
-          <span className="day-media-footnote">Dữ liệu lưu trữ cục bộ trên thiết bị này.</span>
+          <span className="day-media-footnote">{t('dayMedia.footnote')}</span>
           <button type="button" className="day-media-jump-button" onClick={handleJumpToChat}>
-            <span>Mở tin nhắn ngày này</span>
+            <span>{t('dayMedia.openDayMessages')}</span>
             <ArrowUpRight size={15} aria-hidden="true" />
           </button>
         </footer>
@@ -296,7 +299,7 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
             className="image-lightbox"
             role="dialog"
             aria-modal="true"
-            aria-label={`Ảnh ${lightboxItem.name}`}
+            aria-label={t('dayMedia.lightboxAria', { name: lightboxItem.name })}
             onMouseDown={(e) => { if (e.target === e.currentTarget) setLightboxItemId(null); }}
             {...lightboxSwipe.handlers}
           >
@@ -311,13 +314,13 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
                   type="button"
                   className="image-lightbox-view-btn"
                   onClick={() => handleJumpToMessage(lightboxItem.messageId)}
-                  title="Xem tin nhắn chứa ảnh này"
+                  title={t('dayMedia.lightboxViewTitle')}
                 >
                   <Eye size={15} aria-hidden="true" />
-                  <span>Xem tin nhắn</span>
+                  <span>{t('dayMedia.lightboxView')}</span>
                 </button>
               )}
-              <button type="button" aria-label="Đóng ảnh" onClick={() => setLightboxItemId(null)}>
+              <button type="button" aria-label={t('dayMedia.lightboxClose')} onClick={() => setLightboxItemId(null)}>
                 <X size={20} />
               </button>
             </div>
@@ -325,7 +328,7 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
               <button
                 type="button"
                 className="image-lightbox-nav is-prev"
-                aria-label="Ảnh trước"
+                aria-label={t('dayMedia.lightboxPrev')}
                 onClick={goPrev}
               >
                 <ChevronLeft size={22} aria-hidden="true" />
@@ -336,7 +339,7 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
               <button
                 type="button"
                 className="image-lightbox-nav is-next"
-                aria-label="Ảnh tiếp theo"
+                aria-label={t('dayMedia.lightboxNext')}
                 onClick={goNext}
               >
                 <ChevronRight size={22} aria-hidden="true" />

@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { initWasm, isWasmReady } from '../wasm/loader.js';
+import { useI18n } from '../hooks/useI18n.js';
 import { useModalFocus } from '../hooks/useModalFocus.js';
 import { useIsMobile } from '../hooks/useMobileViewport.js';
 import { useSwipeDismiss } from '../hooks/useSwipeDismiss.js';
@@ -45,6 +46,7 @@ export default function MessageViewerModal({
   focusTrapActive = true,
   onClose,
 }) {
+  const { locale, t, formatNumber } = useI18n();
   const dialogRef = useRef(null);
   const lightboxRef = useRef(null);
   const reactionSheetRef = useRef(null);
@@ -515,34 +517,34 @@ export default function MessageViewerModal({
       <section className="viewer-modal" role="dialog" aria-modal="true" aria-labelledby="viewer-title" tabIndex={-1} ref={dialogRef}>
         <header className="viewer-header">
           <div className="viewer-title-copy">
-            <p className="analysis-kicker">Lịch sử nguyên bản · Lưu cục bộ</p>
-            <h2 id="viewer-title">{conversation?.title || 'Cuộc trò chuyện'}</h2>
-            <span>{sortedMessages.length.toLocaleString('vi-VN')} tin nhắn</span>
+            <p className="analysis-kicker">{t('viewer.kicker')}</p>
+            <h2 id="viewer-title">{conversation?.title || t('common.conversationFallback')}</h2>
+            <span>{t('viewer.messageCount', { count: formatNumber(sortedMessages.length) })}</span>
           </div>
           <div className="viewer-header-actions">
             <button
               type="button"
               className={`viewer-search-toggle-button${showMobileSearchRow ? ' is-open' : ''}${hasSearchIntent || isFilterActive ? ' is-active' : ''}`}
-              aria-label={showMobileSearchRow ? 'Ẩn thanh tìm kiếm' : 'Mở tìm kiếm trong hội thoại'}
+              aria-label={showMobileSearchRow ? t('viewer.hideSearchAria') : t('viewer.openSearchAria')}
               aria-expanded={showMobileSearchRow}
               onClick={handleToggleMobileSearch}
             >
               <Search size={18} aria-hidden="true" />
               {(hasSearchIntent || isFilterActive) && <span className="filter-active-dot" aria-hidden="true" />}
             </button>
-            <span className="viewer-privacy"><ShieldCheck size={15} aria-hidden="true" /> Chỉ trên thiết bị</span>
+            <span className="viewer-privacy"><ShieldCheck size={15} aria-hidden="true" /> {t('viewer.deviceOnly')}</span>
             {onOpenSettings && (
               <button
                 className="viewer-settings-button"
                 type="button"
-                aria-label="Mở cài đặt"
-                title="Cài đặt"
+                aria-label={t('viewer.openSettingsAria')}
+                title={t('common.settings')}
                 onClick={() => onOpenSettings('appearance')}
               >
                 <Settings size={18} aria-hidden="true" />
               </button>
             )}
-            <button className="viewer-close-button" type="button" aria-label="Đóng hội thoại" onClick={close}><X size={20} aria-hidden="true" /></button>
+            <button className="viewer-close-button" type="button" aria-label={t('viewer.closeAria')} onClick={close}><X size={20} aria-hidden="true" /></button>
           </div>
         </header>
 
@@ -551,11 +553,11 @@ export default function MessageViewerModal({
             <div className="viewer-toolbar-left">
               <label className="viewer-search">
                 <Search size={17} aria-hidden="true" />
-                <span className="sr-only">Tìm trong hội thoại</span>
+                <span className="sr-only">{t('viewer.searchLabel')}</span>
                 <input
                   ref={searchInputRef}
                   type="search"
-                  placeholder="Tìm từ khóa hoặc tên người gửi…"
+                  placeholder={t('viewer.searchPlaceholder')}
                   value={query}
                   onChange={(event) => {
                     const value = event.target.value;
@@ -568,7 +570,7 @@ export default function MessageViewerModal({
                   <button
                     type="button"
                     className="viewer-search-clear"
-                    aria-label="Xóa từ khóa tìm kiếm"
+                    aria-label={t('viewer.clearSearchAria')}
                     onClick={() => {
                       setQuery('');
                       setReturnedFromSearch(false);
@@ -581,7 +583,7 @@ export default function MessageViewerModal({
                 )}
                 {hasSearchIntent && (
                   <span className="search-result-count">
-                    {isSearching && !results.length ? 'Đang tìm…' : `${resultTotal.toLocaleString('vi-VN')} kết quả`}
+                    {isSearching && !results.length ? t('viewer.searching') : t('viewer.resultCount', { count: formatNumber(resultTotal) })}
                   </span>
                 )}
               </label>
@@ -594,37 +596,35 @@ export default function MessageViewerModal({
                   e.stopPropagation();
                   setShowAdvanceSearch((prev) => !prev);
                 }}
-                aria-label="Tùy chọn tìm kiếm nâng cao"
+                aria-label={t('viewer.advanceSearchAria')}
                 aria-expanded={showAdvanceSearch}
-                title="Tùy chọn tìm kiếm nâng cao"
+                title={t('viewer.advanceSearchAria')}
               >
                 <SlidersHorizontal size={15} aria-hidden="true" />
-                <span>Lọc</span>
+                <span>{t('viewer.filter')}</span>
                 {isFilterActive && <span className="filter-active-dot" aria-hidden="true" />}
               </button>
             </div>
 
             <div className="viewer-toolbar-right">
-              {/* DÒNG NGÀY HIỆN TẠI ĐANG XEM: CHỈ HIỆN NGÀY THUẦN TEXT, KHÔNG ICON, KHÔNG CHỮ "Đang xem:" */}
               {mode === 'context' && Number.isFinite(currentViewTimestamp) && (
                 <time className="viewer-current-date" dateTime={safeIsoString(currentViewTimestamp)}>
-                  {formatTranscriptDate(currentViewTimestamp)}
+                  {formatTranscriptDate(currentViewTimestamp, locale)}
                 </time>
               )}
 
               {returnedFromSearch && hasSearchIntent && (
                 <button className="return-to-search" type="button" onClick={() => { setMode('search'); setReturnedFromSearch(false); searchInputRef.current?.focus(); }}>
-                  <ArrowLeft size={15} aria-hidden="true" /> Trở về kết quả tìm kiếm
+                  <ArrowLeft size={15} aria-hidden="true" /> {t('viewer.returnToSearch')}
                 </button>
               )}
             </div>
           </div>
 
-          {/* Thanh tùy chọn tìm kiếm nâng cao (Advance Search Panel) */}
           {showAdvanceSearch && (
-            <div className="advance-search-panel" role="region" aria-label="Tùy chọn tìm kiếm nâng cao">
+            <div className="advance-search-panel" role="region" aria-label={t('viewer.advanceSearchAria')}>
               <div className="search-filter-group">
-                <span className="search-filter-label">Chế độ khớp:</span>
+                <span className="search-filter-label">{t('viewer.matchModeLabel')}</span>
                 <button
                   type="button"
                   className={`search-filter-pill${searchOptions.matchMode === 'contains' ? ' is-selected' : ''}`}
@@ -635,7 +635,7 @@ export default function MessageViewerModal({
                     if (query.trim() || next.sender || next.hasMediaOnly) setMode('search');
                   }}
                 >
-                  Chứa ký tự
+                  {t('viewer.matchContains')}
                 </button>
                 <button
                   type="button"
@@ -647,7 +647,7 @@ export default function MessageViewerModal({
                     if (query.trim() || next.sender || next.hasMediaOnly) setMode('search');
                   }}
                 >
-                  Chính xác từ
+                  {t('viewer.matchExactWord')}
                 </button>
               </div>
 
@@ -662,13 +662,13 @@ export default function MessageViewerModal({
                     if (query.trim() || next.sender || next.hasMediaOnly) setMode('search');
                   }}
                 >
-                  Aa Phân biệt hoa thường
+                  {t('viewer.caseSensitive')}
                 </button>
               </div>
 
               {participantNames.length > 1 && (
                 <div className="search-filter-group">
-                  <span className="search-filter-label">Người gửi:</span>
+                  <span className="search-filter-label">{t('viewer.senderLabel')}</span>
                   <select
                     className="search-filter-select"
                     value={searchOptions.sender}
@@ -678,7 +678,7 @@ export default function MessageViewerModal({
                       if (query.trim() || next.sender || next.hasMediaOnly) setMode('search');
                     }}
                   >
-                    <option value="">Tất cả người gửi</option>
+                    <option value="">{t('viewer.allSenders')}</option>
                     {participantNames.map((name) => (
                       <option key={name} value={name}>{name}</option>
                     ))}
@@ -697,7 +697,7 @@ export default function MessageViewerModal({
                     if (query.trim() || next.sender || next.hasMediaOnly) setMode('search');
                   }}
                 >
-                  Chỉ tin có tệp đính kèm
+                  {t('viewer.mediaOnly')}
                 </button>
               </div>
 
@@ -711,7 +711,7 @@ export default function MessageViewerModal({
                     if (!query.trim()) setMode('context');
                   }}
                 >
-                  Đặt lại
+                  {t('common.reset')}
                 </button>
               )}
             </div>
@@ -721,12 +721,16 @@ export default function MessageViewerModal({
         {mode === 'search' && hasSearchIntent ? (
           <div className="viewer-search-results" ref={searchResultsRef} onScroll={handleSearchScroll} aria-live="polite">
             {isSearching && !results.length ? (
-              <p className="viewer-empty">Đang tìm kiếm trong {sortedMessages.length.toLocaleString('vi-VN')} tin nhắn…</p>
+              <p className="viewer-empty">{t('viewer.searchingInCount', { count: formatNumber(sortedMessages.length) })}</p>
             ) : !resultTotal ? (
-              <p className="viewer-empty">Không tìm thấy tin nhắn khớp với tiêu chí tìm kiếm.</p>
+              <p className="viewer-empty">{t('viewer.noSearchResults')}</p>
             ) : (
               <>
-                {resultTotal > results.length && <p className="result-limit-note">Đang hiển thị tối đa {results.length.toLocaleString('vi-VN')} trong {resultTotal.toLocaleString('vi-VN')} kết quả.</p>}
+                {resultTotal > results.length && (
+                  <p className="result-limit-note">
+                    {t('viewer.resultLimitNote', { shown: formatNumber(results.length), total: formatNumber(resultTotal) })}
+                  </p>
+                )}
                 {visibleResults.map((message, index) => (
                   <SearchResult
                     key={message.id || `${message.timestamp_ms}-${index}`}
@@ -742,14 +746,18 @@ export default function MessageViewerModal({
                     type="button"
                     onClick={() => setSearchRenderCount((prev) => Math.min(results.length, prev + SEARCH_RENDER_STEP))}
                   >
-                    Hiển thị thêm {Math.min(SEARCH_RENDER_STEP, results.length - visibleResults.length).toLocaleString('vi-VN')} kết quả ({visibleResults.length}/{results.length})
+                    {t('viewer.loadMoreResults', {
+                      count: formatNumber(Math.min(SEARCH_RENDER_STEP, results.length - visibleResults.length)),
+                      shown: visibleResults.length,
+                      total: results.length,
+                    })}
                   </button>
                 )}
               </>
             )}
           </div>
         ) : (
-          <div className="transcript-scroll" ref={scrollContainerRef} onScroll={handleScroll} aria-label="Toàn bộ tin nhắn theo thời gian">
+          <div className="transcript-scroll" ref={scrollContainerRef} onScroll={handleScroll} aria-label={t('viewer.scrollAria')}>
             {visibleStart > 0 && (
               <button className="load-older-messages" type="button" onClick={() => {
                 const start = Math.max(0, visibleStart - PAGE_SIZE);
@@ -758,7 +766,7 @@ export default function MessageViewerModal({
                 setVisibleStart(start);
                 setVisibleEnd(end);
               }}>
-                Xem {Math.min(PAGE_SIZE, visibleStart).toLocaleString('vi-VN')} tin nhắn cũ hơn
+                {t('viewer.loadOlder', { count: formatNumber(Math.min(PAGE_SIZE, visibleStart)) })}
               </button>
             )}
             {visibleMessages.map((message, localIndex) => {
@@ -792,13 +800,13 @@ export default function MessageViewerModal({
                 setVisibleStart(start);
                 setVisibleEnd(end);
               }}>
-                Xem {Math.min(PAGE_SIZE, sortedMessages.length - visibleEnd).toLocaleString('vi-VN')} tin nhắn mới hơn
+                {t('viewer.loadNewer', { count: formatNumber(Math.min(PAGE_SIZE, sortedMessages.length - visibleEnd)) })}
               </button>
             )}
-            {!visibleMessages.length && <p className="viewer-empty">Bản xuất không có tin nhắn để hiển thị.</p>}
+            {!visibleMessages.length && <p className="viewer-empty">{t('viewer.emptyTranscript')}</p>}
           </div>
         )}
-        <div className="viewer-footer"><span>Dữ liệu chỉ được đọc từ bản xuất đã lưu trên thiết bị.</span><span>Ngày theo múi giờ của thiết bị</span></div>
+        <div className="viewer-footer"><span>{t('viewer.footerLeft')}</span><span>{t('viewer.footerRight')}</span></div>
         {activeReactionDetail && (
           <div
             className="reaction-detail-backdrop"
@@ -810,17 +818,17 @@ export default function MessageViewerModal({
               className="reaction-detail-sheet"
               role="dialog"
               aria-modal="true"
-              aria-label="Chi tiết cảm xúc"
+              aria-label={t('viewer.reactionDetailAria')}
             >
               <div className="reaction-detail-header">
                 <div className="reaction-detail-title">
                   <span className="reaction-detail-emoji" aria-hidden="true">{activeReactionDetail.emoji}</span>
-                  <strong>{activeReactionDetail.entries.length} lượt thả cảm xúc</strong>
+                  <strong>{t('viewer.reactionDetailCount', { count: activeReactionDetail.entries.length })}</strong>
                 </div>
                 <button
                   type="button"
                   className="viewer-close-button"
-                  aria-label="Đóng chi tiết cảm xúc"
+                  aria-label={t('viewer.closeReactionDetailAria')}
                   onClick={() => setActiveReactionDetail(null)}
                 >
                   <X size={18} aria-hidden="true" />
@@ -831,9 +839,9 @@ export default function MessageViewerModal({
                   <li key={`${entry.actor}-${idx}`}>
                     <strong>{entry.actor}</strong>
                     {entry.timestampMs ? (
-                      <time>{formatTranscriptTime(entry.timestampMs)} · {formatTranscriptDate(entry.timestampMs)}</time>
+                      <time>{formatTranscriptTime(entry.timestampMs, locale)} · {formatTranscriptDate(entry.timestampMs, locale)}</time>
                     ) : (
-                      <span>Đã thả cảm xúc</span>
+                      <span>{t('viewer.reactedFallback')}</span>
                     )}
                   </li>
                 ))}
@@ -848,11 +856,11 @@ export default function MessageViewerModal({
             className="image-lightbox"
             role="dialog"
             aria-modal="true"
-            aria-label={`Ảnh ${lightbox.name}`}
+            aria-label={t('viewer.lightboxAria', { name: lightbox.name })}
             onMouseDown={(event) => { if (event.target === event.currentTarget) setLightbox(null); }}
             {...lightboxSwipe.handlers}
           >
-            <button type="button" aria-label="Đóng ảnh" onClick={() => setLightbox(null)}><X size={20} /></button>
+            <button type="button" aria-label={t('viewer.closeImageAria')} onClick={() => setLightbox(null)}><X size={20} /></button>
             <img
               src={lightbox.url}
               alt={lightbox.name}

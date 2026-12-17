@@ -1,16 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, MessageSquare, Search, X } from 'lucide-react';
-import { getSyncStatusMeta } from '../services/db.js';
 import { formatStorageBytes } from '../utils/settings.js';
+import { formatShortActivityDate, formatSyncStatusLabel } from '../utils/i18n.js';
+import { useI18n } from '../hooks/useI18n.js';
 import { useIsMobile } from '../hooks/useMobileViewport.js';
 import { useSwipeDismiss } from '../hooks/useSwipeDismiss.js';
-
-const LAST_ACTIVITY_FORMATTER = new Intl.DateTimeFormat('vi-VN', { day: 'numeric', month: 'short', year: 'numeric' });
-
-function formatLastActivity(timestamp) {
-  if (!timestamp) return 'Chưa có tin nhắn';
-  return LAST_ACTIVITY_FORMATTER.format(new Date(timestamp));
-}
 
 export default function Sidebar({
   conversations = [],
@@ -23,6 +17,7 @@ export default function Sidebar({
   storageInfo = null,
   onClearAll,
 }) {
+  const { lang, locale, t, formatNumber } = useI18n();
   const sidebarRef = useRef(null);
   const isMobile = useIsMobile();
   const [confirmClear, setConfirmClear] = useState(false);
@@ -103,10 +98,10 @@ export default function Sidebar({
 
   return (
     <>
-      {open && <button className="sidebar-backdrop" type="button" aria-label="Đóng danh sách hội thoại" onClick={onClose} />}
+      {open && <button className="sidebar-backdrop" type="button" aria-label={t('sidebar.closeAria')} onClick={onClose} />}
       <aside
         className={`conversation-sidebar${open ? ' is-open' : ''}`}
-        aria-label="Danh sách hội thoại"
+        aria-label={t('sidebar.asideAria')}
         aria-hidden={isMobile && !open ? 'true' : undefined}
         ref={sidebarRef}
         {...swipeDismiss.handlers}
@@ -114,22 +109,22 @@ export default function Sidebar({
       >
         <div className="sidebar-heading">
           <div>
-            <p className="sidebar-kicker">Thư viện</p>
-            <h2>Hội thoại <span>{conversations.length}</span></h2>
+            <p className="sidebar-kicker">{t('sidebar.kicker')}</p>
+            <h2>{t('sidebar.heading')} <span>{conversations.length}</span></h2>
           </div>
-          <button className="sidebar-close-button" type="button" aria-label="Đóng danh sách hội thoại" onClick={onClose}>
+          <button className="sidebar-close-button" type="button" aria-label={t('sidebar.closeAria')} onClick={onClose}>
             <X size={18} aria-hidden="true" />
           </button>
         </div>
 
         <label className="conversation-search">
           <Search size={16} aria-hidden="true" />
-          <span className="sr-only">Tìm hội thoại</span>
-          <input type="search" value={query} onChange={(event) => onQueryChange(event.target.value)} placeholder="Tìm tên hoặc người…" />
-          {query && <button type="button" aria-label="Xóa tìm kiếm" onClick={() => onQueryChange('')}><X size={14} /></button>}
+          <span className="sr-only">{t('sidebar.searchLabel')}</span>
+          <input type="search" value={query} onChange={(event) => onQueryChange(event.target.value)} placeholder={t('sidebar.searchPlaceholder')} />
+          {query && <button type="button" aria-label={t('sidebar.clearSearch')} onClick={() => onQueryChange('')}><X size={14} /></button>}
         </label>
 
-        <div className="sidebar-sort-bar" role="group" aria-label="Sắp xếp hội thoại">
+        <div className="sidebar-sort-bar" role="group" aria-label={t('sidebar.sortAria')}>
           <button
             type="button"
             className={`sidebar-sort-pill${sortBy === 'recent' ? ' is-active' : ''}`}
@@ -137,7 +132,7 @@ export default function Sidebar({
             aria-pressed={sortBy === 'recent'}
           >
             <Clock size={13} aria-hidden="true" />
-            <span>Gần nhất</span>
+            <span>{t('sidebar.sortRecent')}</span>
           </button>
           <button
             type="button"
@@ -146,14 +141,14 @@ export default function Sidebar({
             aria-pressed={sortBy === 'count'}
           >
             <MessageSquare size={13} aria-hidden="true" />
-            <span>Nhiều tin nhắn</span>
+            <span>{t('sidebar.sortCount')}</span>
           </button>
         </div>
 
         {sorted.length ? (
-          <nav className="conversation-list" aria-label="Các cuộc trò chuyện">
+          <nav className="conversation-list" aria-label={t('sidebar.listAria')}>
             {sorted.map((conversation) => {
-              const syncMeta = getSyncStatusMeta(conversation);
+              const syncMeta = formatSyncStatusLabel(conversation, lang);
               const participants = (conversation.participants || [])
                 .map((item) => typeof item === 'string' ? item : item?.name)
                 .filter(Boolean);
@@ -166,15 +161,15 @@ export default function Sidebar({
                   aria-current={selected ? 'page' : undefined}
                   onClick={() => onSelect(conversation.id)}
                 >
-                  <span className="conversation-avatar" aria-hidden="true">{(conversation.title || '?').trim().charAt(0).toLocaleUpperCase('vi')}</span>
+                  <span className="conversation-avatar" aria-hidden="true">{(conversation.title || '?').trim().charAt(0).toLocaleUpperCase(lang)}</span>
                   <span className="conversation-row-copy">
                     <span className="conversation-title-line">
-                      <strong>{conversation.title || 'Cuộc trò chuyện'}</strong>
-                      <time>{formatLastActivity(conversation.lastTimestamp)}</time>
+                      <strong>{conversation.title || t('common.conversationFallback')}</strong>
+                      <time>{formatShortActivityDate(conversation.lastTimestamp, lang)}</time>
                     </span>
-                    <span className="conversation-participants">{participants.join(' · ') || 'Chưa có thông tin người tham gia'}</span>
+                    <span className="conversation-participants">{participants.join(' · ') || t('common.noParticipantInfo')}</span>
                     <span className="conversation-row-meta">
-                      <span>{Number(conversation.messageCount || 0).toLocaleString('vi-VN')} tin nhắn</span>
+                      <span>{t('sidebar.messageCount', { count: formatNumber(conversation.messageCount || 0) })}</span>
                       <span className={`sync-dot sync-${syncMeta.status}`} aria-hidden="true" />
                       <span>{syncMeta.label}</span>
                     </span>
@@ -185,22 +180,22 @@ export default function Sidebar({
           </nav>
         ) : (
           <div className="sidebar-empty">
-            <p>{conversations.length ? 'Không tìm thấy hội thoại phù hợp.' : 'Các hội thoại bạn nhập sẽ nằm ở đây.'}</p>
+            <p>{conversations.length ? t('sidebar.emptySearch') : t('sidebar.emptyList')}</p>
           </div>
         )}
 
         <div className="sidebar-footnote">
           <span className="local-indicator" aria-hidden="true" />
           <div className="sidebar-storage">
-            <span>Lưu cục bộ trên thiết bị{storageInfo?.usage ? ` · ${formatStorageBytes(storageInfo.usage)}` : ''}</span>
+            <span>{t('sidebar.storedLocally')}{storageInfo?.usage ? ` · ${formatStorageBytes(storageInfo.usage, locale)}` : ''}</span>
             {onClearAll && (confirmClear ? (
-              <div className="sidebar-clear-confirm" role="group" aria-label="Xác nhận xóa toàn bộ dữ liệu">
-                <span>Xóa tất cả dữ liệu?</span>
-                <button type="button" className="delete-confirm-yes" onClick={() => { setConfirmClear(false); onClearAll(); }}>Xóa hết</button>
-                <button type="button" onClick={() => setConfirmClear(false)}>Hủy</button>
+              <div className="sidebar-clear-confirm" role="group" aria-label={t('sidebar.clearConfirmAria')}>
+                <span>{t('sidebar.clearPrompt')}</span>
+                <button type="button" className="delete-confirm-yes" onClick={() => { setConfirmClear(false); onClearAll(); }}>{t('sidebar.clearYes')}</button>
+                <button type="button" onClick={() => setConfirmClear(false)}>{t('common.cancel')}</button>
               </div>
             ) : (
-              <button type="button" className="sidebar-clear-button" onClick={() => setConfirmClear(true)}>Xóa toàn bộ dữ liệu</button>
+              <button type="button" className="sidebar-clear-button" onClick={() => setConfirmClear(true)}>{t('sidebar.clearAll')}</button>
             ))}
           </div>
         </div>

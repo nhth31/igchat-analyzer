@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { Sticker } from 'lucide-react';
+import { useI18n } from '../../hooks/useI18n.js';
 import { formatTranscriptDate, formatTranscriptTime } from '../../utils/transcriptSearch.js';
 import { useLocalMediaBlob } from './LocalMedia.jsx';
 
@@ -9,10 +10,10 @@ export function formatReactionActors(entries) {
   return `${entries[0].actor}, ${entries[1].actor} +${entries.length - 2}`;
 }
 
-export function formatReactionTooltip(entries, extraNote = '') {
+export function formatReactionTooltip(entries, extraNote = '', locale = 'vi-VN') {
   const lines = entries.map((entry) => {
     if (entry.timestampMs) {
-      return `${entry.actor} · ${formatTranscriptTime(entry.timestampMs)} ${formatTranscriptDate(entry.timestampMs)}`;
+      return `${entry.actor} · ${formatTranscriptTime(entry.timestampMs, locale)} ${formatTranscriptDate(entry.timestampMs, locale)}`;
     }
     return entry.actor;
   });
@@ -20,10 +21,11 @@ export function formatReactionTooltip(entries, extraNote = '') {
 }
 
 export function StickerReactionChip({ conversationId, group, onOpenImage }) {
+  const { locale, t } = useI18n();
   const containerRef = useRef(null);
   const { state, url } = useLocalMediaBlob(conversationId, group.uri, containerRef);
   const actorsLabel = formatReactionActors(group.entries);
-  const baseTooltip = formatReactionTooltip(group.entries);
+  const baseTooltip = formatReactionTooltip(group.entries, '', locale);
 
   if (state === 'ready') {
     return (
@@ -31,11 +33,11 @@ export function StickerReactionChip({ conversationId, group, onOpenImage }) {
         type="button"
         ref={containerRef}
         className="reaction-chip is-sticker"
-        onClick={() => onOpenImage({ url, name: `Sticker phản hồi (${actorsLabel})`, detail: baseTooltip })}
+        onClick={() => onOpenImage({ url, name: t('viewer.stickerReactionName', { actors: actorsLabel }), detail: baseTooltip })}
         title={baseTooltip}
-        aria-label={`Sticker cảm xúc từ ${actorsLabel}`}
+        aria-label={t('viewer.stickerReactionAria', { actors: actorsLabel })}
       >
-        <img className="reaction-sticker-thumb" src={url} alt={`Sticker từ ${actorsLabel}`} loading="lazy" />
+        <img className="reaction-sticker-thumb" src={url} alt={t('viewer.stickerReactionAria', { actors: actorsLabel })} loading="lazy" />
         {group.entries.length > 1 && <span className="reaction-count">{group.entries.length}</span>}
         <span className="reaction-actors">{actorsLabel}</span>
       </button>
@@ -43,14 +45,14 @@ export function StickerReactionChip({ conversationId, group, onOpenImage }) {
   }
 
   const isMissing = state === 'missing';
-  const missingNote = isMissing ? 'Không tìm thấy ảnh sticker trong dữ liệu đã lưu — thử nhập lại file ZIP để tải ảnh sticker.' : '';
+  const missingNote = isMissing ? t('viewer.stickerMissingNote') : '';
 
   return (
     <span
       ref={containerRef}
       className={`reaction-chip is-sticker${isMissing ? ' is-missing' : ' is-loading'}`}
-      title={formatReactionTooltip(group.entries, missingNote)}
-      aria-label={`Sticker cảm xúc từ ${actorsLabel}`}
+      title={formatReactionTooltip(group.entries, missingNote, locale)}
+      aria-label={t('viewer.stickerReactionAria', { actors: actorsLabel })}
     >
       <Sticker size={14} aria-hidden="true" />
       <span className="reaction-sticker-label">Sticker</span>
@@ -61,9 +63,10 @@ export function StickerReactionChip({ conversationId, group, onOpenImage }) {
 }
 
 export function MessageReactions({ conversationId, reactions, onOpenImage, onInspectReaction }) {
+  const { locale, t } = useI18n();
   if (!reactions.length) return null;
   return (
-    <div className="message-reactions" aria-label="Cảm xúc">
+    <div className="message-reactions" aria-label={t('viewer.reactionsAria')}>
       {reactions.map((group) => {
         if (group.type === 'sticker') {
           return (
@@ -81,8 +84,8 @@ export function MessageReactions({ conversationId, reactions, onOpenImage, onIns
             type="button"
             key={group.key}
             className="reaction-chip is-emoji"
-            title={formatReactionTooltip(group.entries)}
-            aria-label={`${group.emoji} từ ${actorsLabel} — chạm để xem chi tiết`}
+            title={formatReactionTooltip(group.entries, '', locale)}
+            aria-label={t('viewer.emojiReactionAria', { emoji: group.emoji, actors: actorsLabel })}
             onClick={() => onInspectReaction?.({ emoji: group.emoji, entries: group.entries })}
           >
             <span className="reaction-emoji" aria-hidden="true">{group.emoji}</span>

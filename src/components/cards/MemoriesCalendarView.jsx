@@ -1,18 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Music, Video } from 'lucide-react';
+import { useI18n } from '../../hooks/useI18n.js';
+import { formatMonthYear, getDayHeaders } from '../../utils/i18n.js';
 import { buildMemoriesCalendar } from '../../utils/mediaExtractor.js';
 import { getMediaMany } from '../../services/db.js';
 import DayMediaModal from '../DayMediaModal.jsx';
 
-const DAY_HEADERS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
-
-function CalendarDayThumbnail({ media, blobUrl }) {
+function CalendarDayThumbnail({ media, blobUrl, fallbackAlt }) {
   return (
     <div className="cal-cell-thumb-wrapper">
       {media.kind === 'image' && blobUrl ? (
         <img
           src={blobUrl}
-          alt={media.name || 'Ảnh kỷ niệm'}
+          alt={media.name || fallbackAlt}
           className="cal-thumb-image is-loaded"
           loading="lazy"
         />
@@ -34,9 +34,12 @@ function CalendarDayThumbnail({ media, blobUrl }) {
 }
 
 function MonthCalendarCard({ month, conversationId, onSelectDay }) {
+  const { lang, t } = useI18n();
   const cardRef = useRef(null);
   const [inView, setInView] = useState(false);
   const [thumbUrls, setThumbUrls] = useState(() => new Map());
+  const dayHeaders = getDayHeaders(lang);
+  const localizedMonthLabel = formatMonthYear(month.year, month.month, lang);
 
   const imagePathsKey = useMemo(() => {
     const paths = [];
@@ -108,21 +111,21 @@ function MonthCalendarCard({ month, conversationId, onSelectDay }) {
       className="memories-month-card"
     >
       <div className="memories-month-header">
-        <h3 className="memories-month-title">{month.monthLabel}</h3>
+        <h3 className="memories-month-title">{localizedMonthLabel}</h3>
         <span className="memories-month-count">
-          {month.filteredMediaCount} tệp
+          {t('memories.filesCount', { count: month.filteredMediaCount })}
         </span>
       </div>
 
-      {/* Hàng tiêu đề thứ trong tuần (T2..CN) */}
+      {/* Hàng tiêu đề thứ trong tuần */}
       <div className="memories-day-names-grid" aria-hidden="true">
-        {DAY_HEADERS.map((header) => (
+        {dayHeaders.map((header) => (
           <span key={header} className="memories-day-header">{header}</span>
         ))}
       </div>
 
       {/* Lưới 7 cột */}
-      <div className="memories-month-grid" role="group" aria-label={`Lịch ${month.monthLabel}`}>
+      <div className="memories-month-grid" role="group" aria-label={t('memories.monthGridAria', { label: localizedMonthLabel })}>
         {month.days.map((cell) => {
           if (cell.type === 'empty') {
             return <div key={cell.key} className="cal-cell is-empty-slot" aria-hidden="true" />;
@@ -139,8 +142,10 @@ function MonthCalendarCard({ month, conversationId, onSelectDay }) {
               disabled={!hasFiles}
               onClick={() => hasFiles && onSelectDay({ ...cell, mediaList: cell.filteredMedia })}
               className={`cal-cell is-day-slot${hasFiles ? ' has-media' : ' is-empty-day'}${isStreak ? ' is-streak' : ''}`}
-              title={hasFiles ? `${cell.dateLabel}: ${count} tệp` : cell.dateLabel}
-              aria-label={hasFiles ? `${cell.dateLabel}, có ${count} tệp kỷ niệm` : `${cell.dateLabel}, không có tệp`}
+              title={hasFiles ? t('memories.dayTitleCount', { date: cell.dateLabel, count }) : cell.dateLabel}
+              aria-label={hasFiles
+                ? t('memories.dayAriaCount', { date: cell.dateLabel, count })
+                : t('memories.dayAriaEmpty', { date: cell.dateLabel })}
             >
               <span className="cal-cell-day-num">{cell.dayNumber}</span>
 
@@ -149,6 +154,7 @@ function MonthCalendarCard({ month, conversationId, onSelectDay }) {
                   <CalendarDayThumbnail
                     media={cell.primaryMedia}
                     blobUrl={cell.primaryMedia.kind === 'image' ? thumbUrls.get(cell.primaryMedia.path) : ''}
+                    fallbackAlt={t('memories.photoAlt')}
                   />
                   {count > 1 && (
                     <span className="cal-cell-badge">
@@ -168,6 +174,7 @@ function MonthCalendarCard({ month, conversationId, onSelectDay }) {
 }
 
 export default function MemoriesCalendarView({ messages = [], conversation, streakRange, onSelectDate, onSelectMessage }) {
+  const { lang, t, formatNumber } = useI18n();
   const [kindFilter, setKindFilter] = useState('all'); // 'all' | 'image' | 'video' | 'other'
   const [senderFilter, setSenderFilter] = useState('');
   const [selectedDay, setSelectedDay] = useState(null);
@@ -242,38 +249,38 @@ export default function MemoriesCalendarView({ messages = [], conversation, stre
   };
 
   return (
-    <section className="memories-calendar-section" aria-label="Lịch kỷ niệm">
+    <section className="memories-calendar-section" aria-label={t('memories.aria')}>
       {/* Thanh công cụ lọc & chọn nhanh thời gian */}
       <div className="memories-toolbar">
         <div className="memories-toolbar-left">
-          <div className="memories-filter-pills" role="group" aria-label="Lọc theo loại tệp">
+          <div className="memories-filter-pills" role="group" aria-label={t('memories.filterKindAria')}>
             <button
               type="button"
               className={`memories-pill${kindFilter === 'all' ? ' is-active' : ''}`}
               onClick={() => setKindFilter('all')}
             >
-              Tất cả
+              {t('memories.filterAll')}
             </button>
             <button
               type="button"
               className={`memories-pill${kindFilter === 'image' ? ' is-active' : ''}`}
               onClick={() => setKindFilter('image')}
             >
-              Hình ảnh
+              {t('memories.filterImage')}
             </button>
             <button
               type="button"
               className={`memories-pill${kindFilter === 'video' ? ' is-active' : ''}`}
               onClick={() => setKindFilter('video')}
             >
-              Video
+              {t('memories.filterVideo')}
             </button>
             <button
               type="button"
               className={`memories-pill${kindFilter === 'other' ? ' is-active' : ''}`}
               onClick={() => setKindFilter('other')}
             >
-              Âm thanh & Tệp
+              {t('memories.filterOther')}
             </button>
           </div>
         </div>
@@ -286,9 +293,9 @@ export default function MemoriesCalendarView({ messages = [], conversation, stre
                   className="memories-select"
                   value={senderFilter}
                   onChange={(e) => setSenderFilter(e.target.value)}
-                  aria-label="Lọc theo người gửi"
+                  aria-label={t('memories.filterSenderAria')}
                 >
-                  <option value="">Tất cả người gửi</option>
+                  <option value="">{t('memories.allSenders')}</option>
                   {participantNames.map((name) => (
                     <option key={name} value={name}>{name}</option>
                   ))}
@@ -304,12 +311,15 @@ export default function MemoriesCalendarView({ messages = [], conversation, stre
                     handleMonthJump(e.target.value);
                     e.target.value = '';
                   }}
-                  aria-label="Nhảy nhanh đến tháng"
+                  aria-label={t('memories.jumpMonthAria')}
                 >
-                  <option value="" disabled>Đi tới tháng…</option>
+                  <option value="" disabled>{t('memories.jumpMonthPlaceholder')}</option>
                   {filteredMonths.map((m) => (
                     <option key={m.monthKey} value={m.monthKey}>
-                      {m.monthLabel} ({m.filteredMediaCount} tệp)
+                      {t('memories.jumpMonthOption', {
+                        label: formatMonthYear(m.year, m.month, lang),
+                        count: m.filteredMediaCount,
+                      })}
                     </option>
                   ))}
                 </select>
@@ -333,19 +343,17 @@ export default function MemoriesCalendarView({ messages = [], conversation, stre
         </div>
       ) : (
         <div className="chart-empty-state">
-          {totalMedia > 0
-            ? 'Không tìm thấy tệp kỷ niệm nào phù hợp với bộ lọc đã chọn.'
-            : 'Không tìm thấy tệp kỷ niệm nào trong hội thoại này.'}
+          {totalMedia > 0 ? t('memories.emptyFiltered') : t('memories.emptyAll')}
         </div>
       )}
 
       {/* Thanh tóm tắt chân trang */}
       <footer className="memories-footer-summary">
-        <span>{totalMedia.toLocaleString('vi-VN')} tệp đa phương tiện</span>
+        <span>{t('memories.footerMedia', { count: formatNumber(totalMedia) })}</span>
         <span>·</span>
-        <span>{totalMediaDays.toLocaleString('vi-VN')} ngày lưu giữ kỷ niệm</span>
+        <span>{t('memories.footerDays', { count: formatNumber(totalMediaDays) })}</span>
         <span>·</span>
-        <span>Múi giờ trên thiết bị</span>
+        <span>{t('memories.footerTimezone')}</span>
       </footer>
 
       {/* Modal xem chi tiết tệp của ngày được chọn */}

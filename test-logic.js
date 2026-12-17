@@ -1310,6 +1310,7 @@ test('settings helpers default allowExternalMediaPreview and mediaSizes, clamp v
 
   try {
     assert.deepEqual(loadAppSettings(), {
+      language: 'vi',
       allowExternalMediaPreview: false,
       externalMediaPolicy: {
         ...DEFAULT_SETTINGS.externalMediaPolicy,
@@ -1319,9 +1320,10 @@ test('settings helpers default allowExternalMediaPreview and mediaSizes, clamp v
       mediaSizes: { ...DEFAULT_SETTINGS.mediaSizes },
     });
 
-    // Backward compatibility: older stored JSON without mediaSizes, analysis, or externalMediaPolicy
+    // Backward compatibility: older stored JSON without mediaSizes, analysis, externalMediaPolicy, or language
     store.set(SETTINGS_STORAGE_KEY, JSON.stringify({ allowExternalMediaPreview: true }));
     assert.deepEqual(loadAppSettings(), {
+      language: 'vi',
       allowExternalMediaPreview: true,
       externalMediaPolicy: {
         ...DEFAULT_SETTINGS.externalMediaPolicy,
@@ -1342,6 +1344,7 @@ test('settings helpers default allowExternalMediaPreview and mediaSizes, clamp v
       },
     });
     assert.deepEqual(saved, {
+      language: 'vi',
       allowExternalMediaPreview: true,
       externalMediaPolicy: {
         ...DEFAULT_SETTINGS.externalMediaPolicy,
@@ -1367,6 +1370,7 @@ test('settings helpers default allowExternalMediaPreview and mediaSizes, clamp v
 
     store.set(SETTINGS_STORAGE_KEY, '{corrupt json');
     assert.deepEqual(loadAppSettings(), {
+      language: 'vi',
       allowExternalMediaPreview: false,
       externalMediaPolicy: {
         ...DEFAULT_SETTINGS.externalMediaPolicy,
@@ -1645,6 +1649,42 @@ test('custom analysis options work identically in JS fallback and Rust WASM', as
   const emptyStopWasm = analyzeVocabularyWasm(msgs, { customStopwords: [] });
   assert.deepStrictEqual(emptyStopWasm, emptyStopJs);
   assert.ok(emptyStopWasm.topWords.some((item) => item.term === 'chào' && item.count === 2));
+});
+
+test('i18n dictionaries stay 100% key-aligned between vi and en and format localized dates/buckets', async () => {
+  const {
+    TRANSLATIONS,
+    translate,
+    formatMonthYear,
+    getDayHeaders,
+    formatSyncStatusLabel,
+  } = await import('./src/utils/i18n.js');
+  const { normalizeLanguage } = await import('./src/utils/settings.js');
+  const { aggregateTimelineBuckets } = await import('./src/utils/timelineBuckets.js');
+
+  const viKeys = Object.keys(TRANSLATIONS.vi).sort();
+  const enKeys = Object.keys(TRANSLATIONS.en).sort();
+  assert.deepEqual(enKeys, viKeys, 'English and Vietnamese translation dictionaries must have identical keys');
+
+  assert.equal(normalizeLanguage('en'), 'en');
+  assert.equal(normalizeLanguage('vi'), 'vi');
+  assert.equal(normalizeLanguage('fr'), 'vi');
+
+  assert.equal(translate('vi', 'viewer.messageCount', { count: '1.200' }), '1.200 tin nhắn');
+  assert.equal(translate('en', 'viewer.messageCount', { count: '1,200' }), '1,200 messages');
+  assert.equal(formatMonthYear(2026, 5, 'vi'), 'Tháng 5, 2026');
+  assert.equal(formatMonthYear(2026, 5, 'en'), 'May 2026');
+  assert.deepEqual(getDayHeaders('vi'), ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN']);
+  assert.deepEqual(getDayHeaders('en'), ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
+  assert.match(formatSyncStatusLabel({ lastSyncedAt: null }, 'en').label, /ZIP/);
+
+  const enMonthly = aggregateTimelineBuckets(
+    [{ key: '2026-02-02', date: '02/02/2026', shortDate: '02/02', daily: 4, cumulative: 4, A: 4 }],
+    ['A'],
+    'monthly',
+    'en',
+  );
+  assert.equal(enMonthly[0].date, 'Feb 2026');
 });
 
 

@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import { Eye } from 'lucide-react';
+import { useI18n } from '../../hooks/useI18n.js';
 import { isReactionMessage } from '../../utils/statsCalculator.js';
 import { isSystemMessageText } from '../../utils/wordAnalysis.js';
 import {
@@ -47,6 +48,7 @@ export const MessageRow = memo(function MessageRow({
   externalMediaPolicy = null,
   onOpenSettings,
 }) {
+  const { locale, t } = useI18n();
   const timestamp = Number(message.timestamp_ms);
   const day = transcriptDayKey(timestamp);
   const attachments = attachmentsFor(message);
@@ -56,20 +58,21 @@ export const MessageRow = memo(function MessageRow({
   const isAttachmentNotice = Boolean((shareInfo || attachments.length) && isAttachmentPlaceholderContent(message.content));
   const systemMessage = !shareInfo && !attachments.length && !reactions.length && isSystemMessageText(message.content);
   const reactionNotice = isReactionMessage(message);
+  const senderLabel = message.sender_name || t('common.unknownSender');
 
   return (
     <>
-      {day !== previousDay && <div className="transcript-day-divider"><span>{formatTranscriptDate(timestamp)}</span></div>}
+      {day !== previousDay && <div className="transcript-day-divider"><span>{formatTranscriptDate(timestamp, locale)}</span></div>}
       <article
         id={messageDomId(message, index)}
         data-timestamp={timestamp}
         tabIndex={-1}
         className={`transcript-message sender-color-${participantIndex % 4}${systemMessage || reactionNotice ? ' is-system-message' : ''}${highlighted ? ' is-highlighted' : ''}`}
-        aria-label={`${message.sender_name || 'Người gửi không rõ'}, ${formatTranscriptTime(timestamp)}`}
+        aria-label={`${senderLabel}, ${formatTranscriptTime(timestamp, locale)}`}
       >
         <div className="transcript-message-meta">
-          <strong>{message.sender_name || 'Người gửi không rõ'}</strong>
-          <time dateTime={safeIsoString(timestamp)}>{formatTranscriptTime(timestamp)}</time>
+          <strong>{senderLabel}</strong>
+          <time dateTime={safeIsoString(timestamp)}>{formatTranscriptTime(timestamp, locale)}</time>
         </div>
         {message.content && (
           <p className={`transcript-message-content${isAttachmentNotice ? ' is-attachment-notice' : ''}`}>
@@ -107,7 +110,7 @@ export const MessageRow = memo(function MessageRow({
         )}
         {!message.content && !attachments.length && !shareInfo && (
           <p className="transcript-message-content is-empty">
-            {reactions.length ? 'Nội dung gốc không có trong bản xuất.' : 'Nội dung không có trong bản xuất.'}
+            {reactions.length ? t('viewer.emptyWithReactions') : t('viewer.emptyNoContent')}
           </p>
         )}
         <MessageReactions
@@ -122,16 +125,27 @@ export const MessageRow = memo(function MessageRow({
 });
 
 export function SearchResult({ message, index, onJump, participantIndex }) {
+  const { locale, t } = useI18n();
   const snippet = buildSearchResultSnippet(message);
   const colorIndex = Number.isFinite(participantIndex) ? Math.abs(participantIndex) % 4 : 0;
   return (
     <article className={`search-result sender-color-${colorIndex}`}>
       <div className="search-result-copy">
-        <div className="search-result-meta"><strong>{message.sender_name || 'Người gửi không rõ'}</strong><time>{formatTranscriptDate(message.timestamp_ms)} · {formatTranscriptTime(message.timestamp_ms)}</time></div>
+        <div className="search-result-meta">
+          <strong>{message.sender_name || t('common.unknownSender')}</strong>
+          <time>{formatTranscriptDate(message.timestamp_ms, locale)} · {formatTranscriptTime(message.timestamp_ms, locale)}</time>
+        </div>
         <p>{snippet.length > 220 ? `${snippet.slice(0, 220)}…` : snippet}</p>
       </div>
-      <button type="button" aria-label={`Xem vị trí tin nhắn ${index + 1} của ${message.sender_name || 'người gửi không rõ'}`} onClick={() => onJump(message)}>
-        <Eye size={17} aria-hidden="true" /><span>Xem vị trí</span>
+      <button
+        type="button"
+        aria-label={t('viewer.jumpToMessageAria', {
+          index: index + 1,
+          sender: message.sender_name || t('viewer.unknownSenderLower'),
+        })}
+        onClick={() => onJump(message)}
+      >
+        <Eye size={17} aria-hidden="true" /><span>{t('viewer.jumpToMessage')}</span>
       </button>
     </article>
   );

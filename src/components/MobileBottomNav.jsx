@@ -1,4 +1,5 @@
 import { BarChart3, CalendarDays, MessageSquareText, PanelLeft } from 'lucide-react';
+import { useI18n } from '../hooks/useI18n.js';
 
 export default function MobileBottomNav({
   currentView = 'overview',
@@ -8,6 +9,7 @@ export default function MobileBottomNav({
   onOpenTranscript,
   hasStats = true,
 }) {
+  const { t } = useI18n();
   const handleOverview = () => {
     if (sidebarOpen) {
       onChangeView?.('overview');
@@ -24,7 +26,7 @@ export default function MobileBottomNav({
   };
 
   return (
-    <nav className="mobile-bottom-nav" aria-label="Điều hướng chính trên di động">
+    <nav className="mobile-bottom-nav" aria-label={t('mobileNav.aria')}>
       <button
         type="button"
         className={`mobile-bottom-nav-item${sidebarOpen ? ' is-active' : ''}`}
@@ -32,7 +34,7 @@ export default function MobileBottomNav({
         onClick={onOpenSidebar}
       >
         <PanelLeft size={19} strokeWidth={1.8} aria-hidden="true" />
-        <span>Hội thoại</span>
+        <span>{t('mobileNav.conversations')}</span>
       </button>
 
       <button
@@ -42,7 +44,7 @@ export default function MobileBottomNav({
         onClick={handleOverview}
       >
         <BarChart3 size={19} strokeWidth={1.8} aria-hidden="true" />
-        <span>Tổng quan</span>
+        <span>{t('mobileNav.overview')}</span>
       </button>
 
       <button
@@ -53,7 +55,7 @@ export default function MobileBottomNav({
         onClick={() => onChangeView?.('memories')}
       >
         <CalendarDays size={19} strokeWidth={1.8} aria-hidden="true" />
-        <span>Lịch kỷ niệm</span>
+        <span>{t('mobileNav.memories')}</span>
       </button>
 
       <button
@@ -62,7 +64,7 @@ export default function MobileBottomNav({
         onClick={onOpenTranscript}
       >
         <MessageSquareText size={19} strokeWidth={1.8} aria-hidden="true" />
-        <span>Tin nhắn</span>
+        <span>{t('mobileNav.messages')}</span>
       </button>
     </nav>
   );

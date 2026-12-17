@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, FileText, Image as ImageIcon } from 'lucide-react';
 import { getMedia } from '../../services/db.js';
+import { useI18n } from '../../hooks/useI18n.js';
 import { fileName, mediaKind } from '../../utils/mediaExtractor.js';
 
 export const ATTACHMENT_FIELDS = [
@@ -84,6 +85,7 @@ export function useLocalMediaBlob(conversationId, path, containerRef) {
 }
 
 export function LocalMedia({ conversationId, path, kind, onOpenImage }) {
+  const { t } = useI18n();
   const containerRef = useRef(null);
   const { state, url, mediaType } = useLocalMediaBlob(conversationId, path, containerRef);
 
@@ -94,20 +96,20 @@ export function LocalMedia({ conversationId, path, kind, onOpenImage }) {
       ? ' attachment-sticker'
       : (/\.gif$/i.test(normalizedPath) ? ' attachment-gif' : ''))
     : '';
-  const kindLabel = kind === 'image' ? 'ảnh' : kind === 'video' ? 'video' : kind === 'audio' ? 'âm thanh' : 'tệp';
+  const kindLabel = t(`viewer.media.${kind === 'image' || kind === 'video' || kind === 'audio' ? kind : 'file'}`);
   return (
     <div className={`message-attachment attachment-${kind}${subtypeClass}`} ref={containerRef}>
       {state === 'ready' && kind === 'image' && (
-        <button type="button" className="attachment-image-button" onClick={() => onOpenImage({ url, name })} aria-label={`Mở ảnh ${name}`}>
+        <button type="button" className="attachment-image-button" onClick={() => onOpenImage({ url, name })} aria-label={t('viewer.openImageAria', { name })}>
           <img src={url} alt={name} loading="lazy" />
-          <span><ImageIcon size={14} aria-hidden="true" /> Mở ảnh</span>
+          <span><ImageIcon size={14} aria-hidden="true" /> {t('viewer.openImage')}</span>
         </button>
       )}
-      {state === 'ready' && kind === 'video' && <video controls preload="metadata" playsInline aria-label={name}><source src={url} type={mediaType} />Trình duyệt không hỗ trợ phát video.</video>}
-      {state === 'ready' && kind === 'audio' && <audio controls preload="metadata" aria-label={name}><source src={url} type={mediaType} />Trình duyệt không hỗ trợ phát âm thanh.</audio>}
+      {state === 'ready' && kind === 'video' && <video controls preload="metadata" playsInline aria-label={name}><source src={url} type={mediaType} />{t('common.videoUnsupported')}</video>}
+      {state === 'ready' && kind === 'audio' && <audio controls preload="metadata" aria-label={name}><source src={url} type={mediaType} />{t('common.audioUnsupported')}</audio>}
       {state === 'ready' && kind === 'file' && <a className="attachment-file-link" href={url} download={name}><Download size={15} aria-hidden="true" /><span>{name}</span></a>}
-      {(state === 'idle' || state === 'loading') && <div className="attachment-placeholder"><FileText size={15} aria-hidden="true" /><span>Đang mở {kindLabel}…</span></div>}
-      {state === 'missing' && <div className="attachment-placeholder is-missing"><FileText size={15} aria-hidden="true" /><span>Không tìm thấy {kindLabel} “{name}” trong ZIP.</span></div>}
+      {(state === 'idle' || state === 'loading') && <div className="attachment-placeholder"><FileText size={15} aria-hidden="true" /><span>{t('viewer.openingMedia', { kind: kindLabel })}</span></div>}
+      {state === 'missing' && <div className="attachment-placeholder is-missing"><FileText size={15} aria-hidden="true" /><span>{t('viewer.missingMedia', { kind: kindLabel, name })}</span></div>}
     </div>
   );
 }

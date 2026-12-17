@@ -3,6 +3,7 @@ import {
   Check,
   Database,
   Globe,
+  Languages,
   Maximize2,
   Moon,
   Plus,
@@ -13,6 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useI18n } from '../hooks/useI18n.js';
 import { useModalFocus } from '../hooks/useModalFocus.js';
 import { useIsMobile } from '../hooks/useMobileViewport.js';
 import { useSwipeDismiss } from '../hooks/useSwipeDismiss.js';
@@ -31,23 +33,19 @@ import {
   normalizeAnalysisSettings,
   normalizeDomainEntry,
   normalizeExternalMediaPolicy,
+  normalizeLanguage,
   normalizeMediaSizes,
   parseStopwordsInput,
 } from '../utils/settings.js';
 
 const SETTINGS_TABS = [
-  { id: 'appearance', label: 'Hiển thị', icon: Maximize2 },
-  { id: 'analysis', label: 'Phân tích', icon: SlidersHorizontal },
-  { id: 'privacy', label: 'Quyền riêng tư', icon: ShieldCheck },
-  { id: 'storage', label: 'Dữ liệu', icon: Database },
+  { id: 'appearance', labelKey: 'settings.tab.appearance', icon: Maximize2 },
+  { id: 'analysis', labelKey: 'settings.tab.analysis', icon: SlidersHorizontal },
+  { id: 'privacy', labelKey: 'settings.tab.privacy', icon: ShieldCheck },
+  { id: 'storage', labelKey: 'settings.tab.storage', icon: Database },
 ];
 
-const MEDIA_SIZE_CONTROLS = [
-  { key: 'gif', label: 'Sticker (GIF)', hint: 'GIF chia sẻ và tệp .gif' },
-  { key: 'sticker', label: 'Sticker', hint: 'Nhãn dán cảm xúc và sticker' },
-  { key: 'image', label: 'Ảnh', hint: 'Hình ảnh đính kèm trong tin nhắn' },
-  { key: 'video', label: 'Video', hint: 'Video đính kèm trong tin nhắn' },
-];
+const MEDIA_SIZE_KEYS = ['gif', 'sticker', 'image', 'video'];
 
 function resolveTabId(tab) {
   return SETTINGS_TABS.some((item) => item.id === tab) ? tab : 'appearance';
@@ -64,6 +62,7 @@ export default function SettingsModal({
   onClearAll,
   onClose,
 }) {
+  const { lang: contextLang, locale, t } = useI18n();
   const dialogRef = useRef(null);
   const bodyRef = useRef(null);
   const closeButtonRef = useRef(null);
@@ -71,6 +70,8 @@ export default function SettingsModal({
 
   const [activeTab, setActiveTab] = useState(() => resolveTabId(initialTab));
   const [confirmClear, setConfirmClear] = useState(false);
+
+  const currentLanguage = normalizeLanguage(settings?.language ?? contextLang);
 
   const analysis = useMemo(
     () => normalizeAnalysisSettings(settings?.analysis),
@@ -118,8 +119,8 @@ export default function SettingsModal({
     [settings?.externalMediaPolicy],
   );
   const mediaSizes = normalizeMediaSizes(settings?.mediaSizes);
-  const isDefaultMediaSizes = MEDIA_SIZE_CONTROLS.every(
-    ({ key }) => mediaSizes[key] === DEFAULT_SETTINGS.mediaSizes[key],
+  const isDefaultMediaSizes = MEDIA_SIZE_KEYS.every(
+    (key) => mediaSizes[key] === DEFAULT_SETTINGS.mediaSizes[key],
   );
   const isDefaultAnalysis = isDefaultAnalysisSettings(analysis);
 
@@ -128,9 +129,9 @@ export default function SettingsModal({
   const stopwordsAreDefault = areStopwordsEqual(effectiveStopwords, DEFAULT_STOPWORDS);
 
   const persistenceLabel = storageInfo?.persisted === true
-    ? 'Đã bật lưu bền vững'
+    ? t('settings.persisted')
     : storageInfo?.persisted === false
-      ? 'Lưu tạm theo trình duyệt'
+      ? t('settings.temporary')
       : null;
 
   const commitStopwordsDraft = () => {
@@ -161,11 +162,11 @@ export default function SettingsModal({
     event.preventDefault();
     const normalized = normalizeDomainEntry(domainInput);
     if (!normalized) {
-      setDomainError('Nhập tên miền hợp lệ, ví dụ: imgur.com hoặc media.tenor.com.');
+      setDomainError(t('settings.customDomainInvalid'));
       return;
     }
     if (externalPolicy.customDomains.includes(normalized)) {
-      setDomainError(`Tên miền "${normalized}" đã có trong danh sách.`);
+      setDomainError(t('settings.customDomainDuplicate', { domain: normalized }));
       return;
     }
     setDomainError('');
@@ -215,22 +216,22 @@ export default function SettingsModal({
         <div className="sheet-drag-handle" aria-hidden="true" />
         <header className="viewer-header settings-header">
           <div className="viewer-title-copy">
-            <p className="analysis-kicker">Tùy chọn ứng dụng</p>
-            <h2 id="settings-title">Cài đặt</h2>
+            <p className="analysis-kicker">{t('settings.kicker')}</p>
+            <h2 id="settings-title">{t('settings.title')}</h2>
           </div>
           <button
             ref={closeButtonRef}
             className="viewer-close-button"
             type="button"
-            aria-label="Đóng cài đặt"
+            aria-label={t('settings.closeAria')}
             onClick={onClose}
           >
             <X size={20} aria-hidden="true" />
           </button>
         </header>
 
-        <nav className="settings-tabs" role="tablist" aria-label="Nhóm cài đặt">
-          {SETTINGS_TABS.map(({ id, label, icon: TabIcon }) => {
+        <nav className="settings-tabs" role="tablist" aria-label={t('settings.tabsAria')}>
+          {SETTINGS_TABS.map(({ id, labelKey, icon: TabIcon }) => {
             const selected = activeTab === id;
             return (
               <button
@@ -247,7 +248,7 @@ export default function SettingsModal({
                 }}
               >
                 <TabIcon size={14} aria-hidden="true" />
-                <span>{label}</span>
+                <span>{t(labelKey)}</span>
               </button>
             );
           })}
@@ -264,16 +265,14 @@ export default function SettingsModal({
               <section className="settings-section" aria-labelledby="settings-appearance-heading">
                 <div className="settings-section-header">
                   {theme === 'light' ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
-                  <h3 id="settings-appearance-heading">Giao diện</h3>
+                  <h3 id="settings-appearance-heading">{t('settings.appearanceHeading')}</h3>
                 </div>
                 <div className="settings-row">
                   <div className="settings-row-copy">
-                    <span className="settings-row-title">Chế độ hiển thị</span>
-                    <p className="settings-row-description">
-                      Đồng bộ với nút chuyển nhanh trên thanh điều hướng.
-                    </p>
+                    <span className="settings-row-title">{t('settings.themeTitle')}</span>
+                    <p className="settings-row-description">{t('settings.themeDesc')}</p>
                   </div>
-                  <div className="settings-theme-options" role="group" aria-label="Chọn nền giao diện">
+                  <div className="settings-theme-options" role="group" aria-label={t('settings.themeGroupAria')}>
                     <button
                       type="button"
                       className={`settings-theme-pill${theme === 'dark' ? ' is-active' : ''}`}
@@ -281,7 +280,7 @@ export default function SettingsModal({
                       onClick={() => onThemeChange?.('dark')}
                     >
                       <Moon size={14} aria-hidden="true" />
-                      <span>Nền tối</span>
+                      <span>{t('settings.themeDark')}</span>
                     </button>
                     <button
                       type="button"
@@ -290,7 +289,36 @@ export default function SettingsModal({
                       onClick={() => onThemeChange?.('light')}
                     >
                       <Sun size={14} aria-hidden="true" />
-                      <span>Nền sáng</span>
+                      <span>{t('settings.themeLight')}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="settings-row">
+                  <div className="settings-row-copy">
+                    <span className="settings-row-title">{t('settings.languageTitle')}</span>
+                    <p className="settings-row-description">{t('settings.languageDesc')}</p>
+                  </div>
+                  <div className="settings-theme-options" role="group" aria-label={t('settings.languageGroupAria')}>
+                    <button
+                      type="button"
+                      id="setting-language-vi"
+                      className={`settings-theme-pill${currentLanguage === 'vi' ? ' is-active' : ''}`}
+                      aria-pressed={currentLanguage === 'vi'}
+                      onClick={() => onUpdateSettings?.({ language: 'vi' })}
+                    >
+                      <Languages size={14} aria-hidden="true" />
+                      <span>Tiếng Việt</span>
+                    </button>
+                    <button
+                      type="button"
+                      id="setting-language-en"
+                      className={`settings-theme-pill${currentLanguage === 'en' ? ' is-active' : ''}`}
+                      aria-pressed={currentLanguage === 'en'}
+                      onClick={() => onUpdateSettings?.({ language: 'en' })}
+                    >
+                      <Languages size={14} aria-hidden="true" />
+                      <span>English</span>
                     </button>
                   </div>
                 </div>
@@ -300,7 +328,7 @@ export default function SettingsModal({
                 <div className="settings-section-bar">
                   <div className="settings-section-header">
                     <Maximize2 size={16} aria-hidden="true" />
-                    <h3 id="settings-media-size-heading">Kích thước hiển thị đa phương tiện</h3>
+                    <h3 id="settings-media-size-heading">{t('settings.mediaSizeHeading')}</h3>
                   </div>
                   <button
                     type="button"
@@ -309,13 +337,15 @@ export default function SettingsModal({
                     onClick={() => onUpdateSettings?.({ mediaSizes: { ...DEFAULT_SETTINGS.mediaSizes } })}
                   >
                     <RotateCcw size={12} aria-hidden="true" />
-                    <span>Đặt lại mặc định</span>
+                    <span>{t('common.resetDefault')}</span>
                   </button>
                 </div>
                 <div className="settings-slider-list">
-                  {MEDIA_SIZE_CONTROLS.map(({ key, label, hint }) => {
+                  {MEDIA_SIZE_KEYS.map((key) => {
                     const limits = MEDIA_SIZE_LIMITS[key];
                     const value = mediaSizes[key];
+                    const label = t(`settings.media.${key}.label`);
+                    const hint = t(`settings.media.${key}.hint`);
                     const inputId = `setting-media-size-${key}`;
                     return (
                       <div className="settings-slider-row" key={key}>
@@ -333,7 +363,7 @@ export default function SettingsModal({
                           max={limits.max}
                           step={limits.step}
                           value={value}
-                          aria-label={`Kích thước ${label}`}
+                          aria-label={t('settings.mediaSizeAria', { label })}
                           onChange={(event) =>
                             onUpdateSettings?.({
                               mediaSizes: {
@@ -363,7 +393,7 @@ export default function SettingsModal({
                 <div className="settings-section-bar">
                   <div className="settings-section-header">
                     <SlidersHorizontal size={16} aria-hidden="true" />
-                    <h3 id="settings-analysis-heading">Tham số thống kê</h3>
+                    <h3 id="settings-analysis-heading">{t('settings.analysisHeading')}</h3>
                   </div>
                   <button
                     type="button"
@@ -375,7 +405,7 @@ export default function SettingsModal({
                     }}
                   >
                     <RotateCcw size={12} aria-hidden="true" />
-                    <span>Đặt lại mặc định</span>
+                    <span>{t('common.resetDefault')}</span>
                   </button>
                 </div>
 
@@ -383,7 +413,7 @@ export default function SettingsModal({
                   <div className="settings-slider-row">
                     <div className="settings-slider-top">
                       <label htmlFor="setting-analysis-reset-hour" className="settings-row-title">
-                        Mốc giờ mở lời đầu ngày
+                        {t('settings.resetHourLabel')}
                       </label>
                       <span className="settings-slider-value">
                         {String(analysis.initiatorResetHour).padStart(2, '0')}:00
@@ -397,7 +427,7 @@ export default function SettingsModal({
                       max={ANALYSIS_LIMITS.initiatorResetHour.max}
                       step={ANALYSIS_LIMITS.initiatorResetHour.step}
                       value={analysis.initiatorResetHour}
-                      aria-label="Mốc giờ mở lời đầu ngày"
+                      aria-label={t('settings.resetHourAria')}
                       onChange={(event) =>
                         onUpdateSettings?.({
                           analysis: {
@@ -407,17 +437,17 @@ export default function SettingsModal({
                         })
                       }
                     />
-                    <span className="settings-slider-hint">
-                      Chỉ áp dụng cho chỉ số &ldquo;Mở lời đầu ngày&rdquo;; Timeline và Chuỗi ngày giữ theo mốc 00:00 lịch thực tế.
-                    </span>
+                    <span className="settings-slider-hint">{t('settings.resetHourHint')}</span>
                   </div>
 
                   <div className="settings-slider-row">
                     <div className="settings-slider-top">
                       <label htmlFor="setting-analysis-max-response" className="settings-row-title">
-                        Ngưỡng phản hồi tối đa
+                        {t('settings.maxRespLabel')}
                       </label>
-                      <span className="settings-slider-value">{analysis.maxResponseHours} tiếng</span>
+                      <span className="settings-slider-value">
+                        {t('settings.maxRespValue', { hours: analysis.maxResponseHours })}
+                      </span>
                     </div>
                     <input
                       id="setting-analysis-max-response"
@@ -427,7 +457,7 @@ export default function SettingsModal({
                       max={ANALYSIS_LIMITS.maxResponseHours.max}
                       step={ANALYSIS_LIMITS.maxResponseHours.step}
                       value={analysis.maxResponseHours}
-                      aria-label="Ngưỡng thời gian phản hồi tối đa"
+                      aria-label={t('settings.maxRespAria')}
                       onChange={(event) =>
                         onUpdateSettings?.({
                           analysis: {
@@ -437,20 +467,16 @@ export default function SettingsModal({
                         })
                       }
                     />
-                    <span className="settings-slider-hint">
-                      Khoảng cách giữa 2 người nhắn dài hơn ngưỡng này sẽ không tính vào thời gian phản hồi trung bình.
-                    </span>
+                    <span className="settings-slider-hint">{t('settings.maxRespHint')}</span>
                   </div>
                 </div>
 
                 <div className="settings-row">
                   <div className="settings-row-copy">
                     <span className="settings-row-title" id="setting-exclude-reactions-label">
-                      Lọc tin nhắn phản ứng khỏi số liệu
+                      {t('settings.excludeReactionsTitle')}
                     </span>
-                    <p className="settings-row-description">
-                      Bỏ qua các dòng thông báo kiểu &ldquo;Đã bày tỏ cảm xúc…&rdquo; hoặc &ldquo;Liked a message&rdquo; khi đếm tổng tin nhắn, tỷ lệ và thời gian phản hồi.
-                    </p>
+                    <p className="settings-row-description">{t('settings.excludeReactionsDesc')}</p>
                   </div>
                   <button
                     type="button"
@@ -475,8 +501,10 @@ export default function SettingsModal({
               <section className="settings-section" aria-labelledby="settings-stopwords-heading">
                 <div className="settings-section-bar">
                   <div className="settings-section-header">
-                    <h3 id="settings-stopwords-heading">Danh sách từ bỏ qua (Stopwords)</h3>
-                    <span className="settings-count-badge">{draftStopwords.length} từ</span>
+                    <h3 id="settings-stopwords-heading">{t('settings.stopwordsHeading')}</h3>
+                    <span className="settings-count-badge">
+                      {t('settings.stopwordsCount', { count: draftStopwords.length })}
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -485,29 +513,25 @@ export default function SettingsModal({
                     onClick={handleResetStopwords}
                   >
                     <RotateCcw size={12} aria-hidden="true" />
-                    <span>Khôi phục {DEFAULT_STOPWORDS.length} từ mặc định</span>
+                    <span>{t('settings.stopwordsRestore', { count: DEFAULT_STOPWORDS.length })}</span>
                   </button>
                 </div>
-                <p className="settings-row-description">
-                  Chỉnh sửa trực tiếp toàn bộ danh sách từ phổ biến bị bỏ qua trong mục &ldquo;Những từ hay xuất hiện&rdquo; (phân tách bằng dấu phẩy hoặc xuống dòng). Xóa hết nếu muốn đếm mọi từ.
-                </p>
+                <p className="settings-row-description">{t('settings.stopwordsDesc')}</p>
                 <label className="sr-only" htmlFor="setting-analysis-stopwords">
-                  Danh sách từ bỏ qua
+                  {t('settings.stopwordsAria')}
                 </label>
                 <textarea
                   id="setting-analysis-stopwords"
                   className="settings-textarea"
                   rows={4}
                   value={stopwordsDraft}
-                  placeholder="Nhập các từ cần bỏ qua, cách nhau bằng dấu phẩy…"
+                  placeholder={t('settings.stopwordsPlaceholder')}
                   onChange={(event) => setStopwordsDraft(event.target.value)}
                   onBlur={commitStopwordsDraft}
                 />
                 <div className="settings-textarea-footer">
                   <span className="settings-slider-hint">
-                    {stopwordsDirty
-                      ? 'Có thay đổi chưa áp dụng — bấm Áp dụng hoặc rời khỏi ô nhập.'
-                      : 'Đang đồng bộ với bảng thống kê từ vựng.'}
+                    {stopwordsDirty ? t('settings.stopwordsDirty') : t('settings.stopwordsSynced')}
                   </span>
                   <button
                     type="button"
@@ -516,7 +540,7 @@ export default function SettingsModal({
                     onClick={commitStopwordsDraft}
                   >
                     <Check size={13} aria-hidden="true" />
-                    <span>Áp dụng</span>
+                    <span>{t('common.apply')}</span>
                   </button>
                 </div>
               </section>
@@ -533,16 +557,15 @@ export default function SettingsModal({
               <section className="settings-section" aria-labelledby="settings-privacy-heading">
                 <div className="settings-section-header">
                   <ShieldCheck size={16} aria-hidden="true" />
-                  <h3 id="settings-privacy-heading">Quyền riêng tư & Kết nối ngoài</h3>
+                  <h3 id="settings-privacy-heading">{t('settings.privacyHeading')}</h3>
                 </div>
                 <div className="settings-row">
                   <div className="settings-row-copy">
                     <span className="settings-row-title" id="setting-external-media-label">
-                      Tự động tải xem trước ảnh/GIF từ liên kết ngoài
+                      {t('settings.externalMediaTitle')}
                     </span>
                     <p className="settings-row-description">
-                      Mặc định tắt để trình duyệt không gửi yêu cầu tới máy chủ bên thứ ba.
-                      Khi bật, ảnh xem trước chỉ tải từ các tên miền được cho phép bên dưới với <code>no-referrer</code>.
+                      {t('settings.externalMediaDescPrefix')} <code>no-referrer</code>.
                     </p>
                   </div>
                   <button
@@ -565,7 +588,7 @@ export default function SettingsModal({
                 <div className="settings-section-bar">
                   <div className="settings-section-header">
                     <Globe size={16} aria-hidden="true" />
-                    <h3 id="settings-domains-heading">Chính sách theo tên miền</h3>
+                    <h3 id="settings-domains-heading">{t('settings.domainsHeading')}</h3>
                   </div>
                   <button
                     type="button"
@@ -582,17 +605,15 @@ export default function SettingsModal({
                     }}
                   >
                     <RotateCcw size={12} aria-hidden="true" />
-                    <span>Đặt lại mặc định</span>
+                    <span>{t('common.resetDefault')}</span>
                   </button>
                 </div>
 
                 {!allowExternal && (
-                  <p className="settings-policy-notice">
-                    Bật công tắc tổng phía trên để áp dụng quy tắc cho phép theo từng tên miền.
-                  </p>
+                  <p className="settings-policy-notice">{t('settings.policyDisabledNotice')}</p>
                 )}
 
-                <div className="settings-preset-grid" role="group" aria-label="Nguồn ảnh và GIF được phép">
+                <div className="settings-preset-grid" role="group" aria-label={t('settings.presetsGroupAria')}>
                   {EXTERNAL_MEDIA_PRESETS.map(({ key, label, hint }) => {
                     const checked = Boolean(externalPolicy[key]);
                     return (
@@ -616,7 +637,9 @@ export default function SettingsModal({
                           <strong>{label}</strong>
                           <span>{hint}</span>
                         </div>
-                        <span className="settings-preset-state">{checked ? 'Cho phép' : 'Chặn'}</span>
+                        <span className="settings-preset-state">
+                          {checked ? t('settings.allowed') : t('settings.blocked')}
+                        </span>
                       </button>
                     );
                   })}
@@ -637,28 +660,28 @@ export default function SettingsModal({
                     }
                   >
                     <div className="settings-preset-copy">
-                      <strong>Tất cả nguồn khác</strong>
-                      <span>Mọi liên kết ảnh/GIF ngoài 3 nhóm trên</span>
+                      <strong>{t('settings.otherDomainsTitle')}</strong>
+                      <span>{t('settings.otherDomainsHint')}</span>
                     </div>
                     <span className="settings-preset-state">
-                      {externalPolicy.allowOtherDomains ? 'Cho phép' : 'Chặn'}
+                      {externalPolicy.allowOtherDomains ? t('settings.allowed') : t('settings.blocked')}
                     </span>
                   </button>
                 </div>
 
                 <div className="settings-custom-domains">
                   <label htmlFor="setting-custom-domain-input" className="settings-row-title">
-                    Tên miền tùy chỉnh được phép
+                    {t('settings.customDomainsTitle')}
                   </label>
                   <p className="settings-row-description">
-                    Tự động khớp cả tên miền con (ví dụ thêm <code>imgur.com</code> sẽ cho phép cả <code>i.imgur.com</code>).
+                    {t('settings.customDomainsDescBefore')} <code>imgur.com</code> {t('settings.customDomainsDescMiddle')} <code>i.imgur.com</code>{t('settings.customDomainsDescAfter')}
                   </p>
                   <form className="settings-domain-form" onSubmit={handleAddCustomDomain}>
                     <input
                       id="setting-custom-domain-input"
                       type="text"
                       className="settings-text-input"
-                      placeholder="Ví dụ: imgur.com"
+                      placeholder={t('settings.customDomainPlaceholder')}
                       value={domainInput}
                       disabled={!allowExternal}
                       onChange={(event) => {
@@ -672,20 +695,20 @@ export default function SettingsModal({
                       disabled={!allowExternal || !domainInput.trim()}
                     >
                       <Plus size={14} aria-hidden="true" />
-                      <span>Thêm</span>
+                      <span>{t('common.add')}</span>
                     </button>
                   </form>
                   {domainError && <p className="settings-field-error" role="alert">{domainError}</p>}
 
                   {externalPolicy.customDomains.length > 0 ? (
-                    <ul className="settings-domain-chips" aria-label="Danh sách tên miền tùy chỉnh">
+                    <ul className="settings-domain-chips" aria-label={t('settings.customDomainsListAria')}>
                       {externalPolicy.customDomains.map((domain) => (
                         <li key={domain} className="settings-domain-chip">
                           <span>{domain}</span>
                           <button
                             type="button"
                             disabled={!allowExternal}
-                            aria-label={`Xóa tên miền ${domain}`}
+                            aria-label={t('settings.removeDomainAria', { domain })}
                             onClick={() => handleRemoveCustomDomain(domain)}
                           >
                             <X size={12} aria-hidden="true" />
@@ -694,7 +717,7 @@ export default function SettingsModal({
                       ))}
                     </ul>
                   ) : (
-                    <span className="settings-slider-hint">Chưa thêm tên miền tùy chỉnh nào.</span>
+                    <span className="settings-slider-hint">{t('settings.noCustomDomains')}</span>
                   )}
                 </div>
               </section>
@@ -711,23 +734,23 @@ export default function SettingsModal({
               <section className="settings-section" aria-labelledby="settings-storage-heading">
                 <div className="settings-section-header">
                   <Database size={16} aria-hidden="true" />
-                  <h3 id="settings-storage-heading">Dữ liệu cục bộ</h3>
+                  <h3 id="settings-storage-heading">{t('settings.storageHeading')}</h3>
                 </div>
                 <div className="settings-storage-card">
                   <div className="settings-storage-metrics">
                     <div>
-                      <span className="settings-storage-label">Dung lượng đang dùng</span>
-                      <strong>{storageInfo ? formatStorageBytes(storageInfo.usage) : 'Chưa xác định'}</strong>
+                      <span className="settings-storage-label">{t('settings.storageUsed')}</span>
+                      <strong>{storageInfo ? formatStorageBytes(storageInfo.usage, locale) : t('settings.storageUnknown')}</strong>
                     </div>
                     {storageInfo?.quota > 0 && (
                       <div>
-                        <span className="settings-storage-label">Hạn mức trình duyệt</span>
-                        <strong>{formatStorageBytes(storageInfo.quota)}</strong>
+                        <span className="settings-storage-label">{t('settings.storageQuota')}</span>
+                        <strong>{formatStorageBytes(storageInfo.quota, locale)}</strong>
                       </div>
                     )}
                     {persistenceLabel && (
                       <div>
-                        <span className="settings-storage-label">Trạng thái lưu</span>
+                        <span className="settings-storage-label">{t('settings.storageStatus')}</span>
                         <strong>{persistenceLabel}</strong>
                       </div>
                     )}
@@ -736,8 +759,8 @@ export default function SettingsModal({
                   {hasConversations && onClearAll && (
                     <div className="settings-storage-actions">
                       {confirmClear ? (
-                        <div className="settings-clear-confirm" role="group" aria-label="Xác nhận xóa toàn bộ dữ liệu">
-                          <span>Xóa vĩnh viễn toàn bộ hội thoại trên thiết bị này?</span>
+                        <div className="settings-clear-confirm" role="group" aria-label={t('settings.clearConfirmAria')}>
+                          <span>{t('settings.clearConfirmPrompt')}</span>
                           <div className="settings-clear-buttons">
                             <button
                               type="button"
@@ -748,14 +771,14 @@ export default function SettingsModal({
                                 onClose?.();
                               }}
                             >
-                              Xác nhận xóa hết
+                              {t('settings.clearConfirmYes')}
                             </button>
                             <button
                               type="button"
                               className="settings-cancel-button"
                               onClick={() => setConfirmClear(false)}
                             >
-                              Hủy
+                              {t('common.cancel')}
                             </button>
                           </div>
                         </div>
@@ -766,7 +789,7 @@ export default function SettingsModal({
                           onClick={() => setConfirmClear(true)}
                         >
                           <Trash2 size={14} aria-hidden="true" />
-                          <span>Xóa toàn bộ dữ liệu</span>
+                          <span>{t('settings.clearAll')}</span>
                         </button>
                       )}
                     </div>
@@ -778,7 +801,7 @@ export default function SettingsModal({
         </div>
 
         <footer className="settings-footer">
-          <span>Cài đặt được lưu cục bộ trên trình duyệt này.</span>
+          <span>{t('settings.footer')}</span>
         </footer>
       </section>
     </div>

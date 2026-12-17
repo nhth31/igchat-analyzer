@@ -15,7 +15,9 @@ import { releaseSearchSession } from './services/analyzerClient.js';
 import { importMetaZip } from './utils/importFlow.js';
 import { createSampleDataset } from './utils/sampleDataset.js';
 import { useAnalyzerWorker } from './hooks/useAnalyzerWorker.js';
-import { applyMediaSizeSettings, applyTheme, loadAppSettings, readCurrentTheme, saveAppSettings } from './utils/settings.js';
+import { I18nProvider, useI18n } from './hooks/useI18n.js';
+import { formatLongDate, translate } from './utils/i18n.js';
+import { applyLanguage, applyMediaSizeSettings, applyTheme, loadAppSettings, readCurrentTheme, saveAppSettings } from './utils/settings.js';
 
 const TimelineCard = lazy(() => import('./components/cards/TimelineCard.jsx'));
 
@@ -23,32 +25,31 @@ const TimelineCard = lazy(() => import('./components/cards/TimelineCard.jsx'));
 // participant list (which would restart the worker computation).
 const EMPTY_PARTICIPANTS = [];
 
-const IMPORT_PHASES = {
-  reading: ['Đang đọc nội dung ZIP', 'Tệp được phân tích ngay trên thiết bị này.'],
-  importing: ['Đang nhập và lưu hội thoại', 'Mỗi hội thoại được đọc rồi lưu ngay trên thiết bị này.'],
-  saving: ['Đang lưu hội thoại cục bộ', 'Không đóng trang trong khi dữ liệu đang được lưu.'],
-};
-
 function ImportFeedback({ summary, error, phase, progress, onDismiss }) {
+  const { t, formatNumber } = useI18n();
   if (error) {
     return (
       <div className="import-feedback is-error" role="alert">
         <div className="import-feedback-head">
-          <strong>Không thể nhập ZIP</strong>
-          {onDismiss && <button type="button" className="import-feedback-dismiss" aria-label="Đóng thông báo" onClick={onDismiss}>✕</button>}
+          <strong>{t('import.errorTitle')}</strong>
+          {onDismiss && <button type="button" className="import-feedback-dismiss" aria-label={t('import.dismissAria')} onClick={onDismiss}>✕</button>}
         </div>
         <span>{error}</span>
       </div>
     );
   }
   if (phase && phase !== 'done') {
-    const [title, defaultNote] = IMPORT_PHASES[phase] || IMPORT_PHASES.saving;
-    let note = defaultNote;
+    const phaseKey = phase === 'reading' || phase === 'importing' ? phase : 'saving';
+    const title = t(`import.phase.${phaseKey}.title`);
+    let note = t(`import.phase.${phaseKey}.note`);
     if (progress && progress.totalConversations > 0) {
       const doneCount = Math.min(progress.conversationsProcessed + 1, progress.totalConversations);
-      const parts = [`Hội thoại ${doneCount.toLocaleString('vi-VN')}/${progress.totalConversations.toLocaleString('vi-VN')}`];
+      const parts = [t('import.progressConversations', {
+        done: formatNumber(doneCount),
+        total: formatNumber(progress.totalConversations),
+      })];
       if (progress.messagesImported > 0) {
-        parts.push(`${progress.messagesImported.toLocaleString('vi-VN')} tin nhắn mới`);
+        parts.push(t('import.progressNewMessages', { count: formatNumber(progress.messagesImported) }));
       }
       if (progress.currentTitle) {
         parts.push(progress.currentTitle);
@@ -70,23 +71,27 @@ function ImportFeedback({ summary, error, phase, progress, onDismiss }) {
   const failures = Number(summary.failed || 0);
   const errors = Array.isArray(summary.errors) ? summary.errors : [];
   const message = imported + updated
-    ? `Đã nhập ${imported.toLocaleString('vi-VN')} hội thoại${updated ? `, cập nhật ${updated.toLocaleString('vi-VN')}` : ''}. ${Number(summary.messagesImported || 0).toLocaleString('vi-VN')} tin nhắn mới được lưu.`
-    : 'Không tìm thấy hội thoại hợp lệ để nhập.';
+    ? t('import.summaryImported', {
+      imported: formatNumber(imported),
+      updatedPart: updated ? t('import.summaryUpdatedPart', { updated: formatNumber(updated) }) : '',
+      messages: formatNumber(summary.messagesImported || 0),
+    })
+    : t('import.summaryEmpty');
 
   return (
     <div className={`import-feedback${errors.length || failures ? ' has-warnings' : ' is-success'}`} role="status" aria-live="polite">
       <div className="import-feedback-head">
-        <strong>{failures ? 'Đã nhập một phần' : imported + updated ? 'Nhập ZIP hoàn tất' : 'Chưa có dữ liệu được nhập'}</strong>
-        {onDismiss && <button type="button" className="import-feedback-dismiss" aria-label="Đóng thông báo" onClick={onDismiss}>✕</button>}
+        <strong>{failures ? t('import.partialTitle') : imported + updated ? t('import.doneTitle') : t('import.emptyTitle')}</strong>
+        {onDismiss && <button type="button" className="import-feedback-dismiss" aria-label={t('import.dismissAria')} onClick={onDismiss}>✕</button>}
       </div>
-      <span>{message} {Number(summary.duplicates || 0) > 0 && `${Number(summary.duplicates).toLocaleString('vi-VN')} tin nhắn đã có sẵn.`}</span>
+      <span>{message} {Number(summary.duplicates || 0) > 0 && t('import.duplicatesNote', { count: formatNumber(summary.duplicates) })}</span>
       {!!errors.length && (
         <details className="import-errors">
-          <summary>{errors.length} tệp cần xem lại</summary>
+          <summary>{t('import.reviewFiles', { count: errors.length })}</summary>
           <ul>
             {errors.map((item, index) => (
               <li key={`${item.path || 'file'}-${index}`}>
-                <code>{item.path || 'Tệp trong ZIP'}</code>{item.message ? ` — ${item.message}` : ''}
+                <code>{item.path || t('import.zipFileFallback')}</code>{item.message ? ` — ${item.message}` : ''}
               </li>
             ))}
           </ul>
@@ -97,25 +102,23 @@ function ImportFeedback({ summary, error, phase, progress, onDismiss }) {
 }
 
 function FirstLaunch({ inputRef, onFile, onLoadSample, busy, summary, error, phase, progress, onDismissFeedback }) {
+  const { t } = useI18n();
   return (
     <main id="home" className="welcome-main">
       <section className="welcome-copy" aria-labelledby="welcome-title">
-        <p className="welcome-kicker">Kho hội thoại cá nhân</p>
-        <h1 id="welcome-title">Những cuộc trò chuyện, nhìn theo thời gian.</h1>
-        <p className="welcome-description">
-          Xem lại nhịp nhắn tin, những ngày đáng nhớ và toàn bộ câu chuyện gốc —
-          ngay trên máy của bạn.
-        </p>
+        <p className="welcome-kicker">{t('welcome.kicker')}</p>
+        <h1 id="welcome-title">{t('welcome.title')}</h1>
+        <p className="welcome-description">{t('welcome.description')}</p>
         <UploadZone inputRef={inputRef} onFile={onFile} onLoadSample={onLoadSample} busy={busy} />
-        <p className="file-hint">Instagram hoặc Messenger · Không cần giải nén</p>
+        <p className="file-hint">{t('welcome.fileHint')}</p>
         <ImportFeedback summary={summary} error={error} phase={phase} progress={progress} onDismiss={onDismissFeedback} />
       </section>
 
-      <section className="archive-note" aria-label="Thông tin riêng tư">
+      <section className="archive-note" aria-label={t('welcome.privacyAria')}>
         <div className="archive-note-mark" aria-hidden="true">↳</div>
         <div>
-          <h2>Một cuốn sổ chỉ mở trên máy bạn.</h2>
-          <p>Tệp xuất được đọc trực tiếp trong trình duyệt. Tin nhắn không được tải lên máy chủ.</p>
+          <h2>{t('welcome.privacyHeading')}</h2>
+          <p>{t('welcome.privacyBody')}</p>
         </div>
       </section>
     </main>
@@ -123,14 +126,15 @@ function FirstLaunch({ inputRef, onFile, onLoadSample, busy, summary, error, pha
 }
 
 function ConversationOverview({ conversation, messages, analysisSettings, isLoadingMessages = false, currentView = 'overview', onChangeView, onOpenSidebar, onSelectDate, onSelectMessage, onOpenTranscript, onDelete }) {
+  const { lang, t, formatNumber } = useI18n();
   const participantList = conversation.participants || EMPTY_PARTICIPANTS;
   const participants = useMemo(
     () => participantList.map((item) => typeof item === 'string' ? item : item?.name).filter(Boolean),
     [participantList],
   );
   const date = conversation.lastTimestamp
-    ? new Intl.DateTimeFormat('vi-VN', { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(conversation.lastTimestamp))
-    : 'Chưa có mốc hoạt động';
+    ? formatLongDate(conversation.lastTimestamp, lang)
+    : t('app.noActivityYet');
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const { stats, vocabulary, isLoading } = useAnalyzerWorker(messages, participantList, analysisSettings);
@@ -144,13 +148,13 @@ function ConversationOverview({ conversation, messages, analysisSettings, isLoad
     <main className="analysis-main">
       <div className="analysis-heading-row">
         <div>
-          <p className="analysis-kicker">Bản xuất đã nhập · Chỉ trên thiết bị</p>
-          <h1>{conversation.title || 'Cuộc trò chuyện'}</h1>
-          <p className="analysis-participants">{participants.join(' · ') || 'Chưa có thông tin người tham gia'}</p>
+          <p className="analysis-kicker">{t('app.overviewKicker')}</p>
+          <h1>{conversation.title || t('common.conversationFallback')}</h1>
+          <p className="analysis-participants">{participants.join(' · ') || t('common.noParticipantInfo')}</p>
         </div>
         <div className="analysis-heading-actions">
           {Boolean(stats.totalMessages) && (
-            <div className="view-mode-tabs" role="tablist" aria-label="Chế độ xem">
+            <div className="view-mode-tabs" role="tablist" aria-label={t('app.viewModeAria')}>
               <button
                 type="button"
                 role="tab"
@@ -158,7 +162,7 @@ function ConversationOverview({ conversation, messages, analysisSettings, isLoad
                 className={`view-mode-tab${currentView === 'overview' ? ' is-active' : ''}`}
                 onClick={() => onChangeView?.('overview')}
               >
-                Tổng quan
+                {t('app.tabOverview')}
               </button>
               <button
                 type="button"
@@ -167,19 +171,19 @@ function ConversationOverview({ conversation, messages, analysisSettings, isLoad
                 className={`view-mode-tab${currentView === 'memories' ? ' is-active' : ''}`}
                 onClick={() => onChangeView?.('memories')}
               >
-                Lịch kỷ niệm
+                {t('app.tabMemories')}
               </button>
             </div>
           )}
-          <button className="mobile-conversation-switch" type="button" onClick={onOpenSidebar}>Đổi hội thoại</button>
+          <button className="mobile-conversation-switch" type="button" onClick={onOpenSidebar}>{t('app.switchConversation')}</button>
           {onDelete && (confirmDelete ? (
-            <div className="delete-confirm" role="group" aria-label="Xác nhận xóa hội thoại">
-              <span>Xóa hội thoại này?</span>
-              <button type="button" className="delete-confirm-yes" onClick={() => { setConfirmDelete(false); onDelete(conversation.id); }}>Xóa</button>
-              <button type="button" onClick={() => setConfirmDelete(false)}>Hủy</button>
+            <div className="delete-confirm" role="group" aria-label={t('app.deleteConfirmAria')}>
+              <span>{t('app.deleteConfirmPrompt')}</span>
+              <button type="button" className="delete-confirm-yes" onClick={() => { setConfirmDelete(false); onDelete(conversation.id); }}>{t('common.delete')}</button>
+              <button type="button" onClick={() => setConfirmDelete(false)}>{t('common.cancel')}</button>
             </div>
           ) : (
-            <button className="conversation-delete-button" type="button" onClick={() => setConfirmDelete(true)}>Xóa hội thoại</button>
+            <button className="conversation-delete-button" type="button" onClick={() => setConfirmDelete(true)}>{t('app.deleteConversation')}</button>
           ))}
         </div>
       </div>
@@ -187,11 +191,11 @@ function ConversationOverview({ conversation, messages, analysisSettings, isLoad
       {isLoadingMessages || isLoading ? (
         <section className="dashboard-empty-state" role="status" aria-live="polite">
           <span className="empty-line-mark" aria-hidden="true">—</span>
-          <h2>{isLoadingMessages ? 'Đang tải tin nhắn…' : 'Đang phân tích hội thoại…'}</h2>
+          <h2>{isLoadingMessages ? t('app.loadingMessagesTitle') : t('app.analyzingTitle')}</h2>
           <p>
             {isLoadingMessages
-              ? 'Đang đọc lịch sử hội thoại từ bộ nhớ cục bộ trên thiết bị.'
-              : `Đang tổng hợp ${messages.length.toLocaleString('vi-VN')} tin nhắn ngay trên thiết bị.`}
+              ? t('app.loadingMessagesDesc')
+              : t('app.analyzingDesc', { count: formatNumber(messages.length) })}
           </p>
         </section>
       ) : stats.totalMessages ? (
@@ -203,7 +207,7 @@ function ConversationOverview({ conversation, messages, analysisSettings, isLoad
               analysisSettings={analysisSettings}
               onSelectDate={onSelectDate}
             />
-            <Suspense fallback={<div className="chart-loading" role="status">Đang mở dòng thời gian…</div>}>
+            <Suspense fallback={<div className="chart-loading" role="status">{t('app.timelineLoading')}</div>}>
               <TimelineCard data={stats.timelineDaily} participants={participantNames} onSelectDate={onSelectDate} />
             </Suspense>
             <div className="secondary-analysis-grid">
@@ -211,21 +215,22 @@ function ConversationOverview({ conversation, messages, analysisSettings, isLoad
               <TopWordsCard vocabulary={vocabulary} />
             </div>
             <div className="transcript-invitation">
-              <div><p className="analysis-kicker">Tin nhắn gốc</p><strong>{Number(conversation.messageCount || messages.length).toLocaleString('vi-VN')} tin nhắn theo thứ tự thời gian</strong></div>
-              <button type="button" onClick={onOpenTranscript}>Mở toàn bộ hội thoại <span aria-hidden="true">↗</span></button>
+              <div><p className="analysis-kicker">{t('app.originalMessagesKicker')}</p><strong>{t('app.chronologicalCount', { count: formatNumber(conversation.messageCount || messages.length) })}</strong></div>
+              <button type="button" onClick={onOpenTranscript}>{t('app.openTranscript')} <span aria-hidden="true">↗</span></button>
             </div>
           </div>
         ) : (
           <ErrorBoundary
+            language={lang}
             onReset={() => onChangeView?.('overview')}
             fallback={({ error, reset }) => (
               <div className="dashboard-content">
                 <section className="dashboard-empty-state" role="alert" style={{ borderStyle: 'solid' }}>
                   <span className="empty-line-mark" aria-hidden="true">—</span>
-                  <h2>Không thể tải Lịch kỷ niệm</h2>
-                  <p>Đã xảy ra sự cố khi mở giao diện lịch: <code>{error?.message || 'Lỗi không xác định'}</code></p>
+                  <h2>{t('app.memoriesErrorTitle')}</h2>
+                  <p>{t('app.memoriesErrorBody')} <code>{error?.message || t('common.unknownError')}</code></p>
                   <button type="button" className="error-boundary-button" onClick={reset}>
-                    Quay lại Tổng quan
+                    {t('app.backToOverview')}
                   </button>
                 </section>
               </div>
@@ -243,12 +248,12 @@ function ConversationOverview({ conversation, messages, analysisSettings, isLoad
       ) : (
         <section className="dashboard-empty-state">
           <span className="empty-line-mark" aria-hidden="true">—</span>
-          <h2>{messages.length ? 'Chưa có tin nhắn để tính số liệu.' : 'Hội thoại chưa có tin nhắn.'}</h2>
-          <p>{messages.length ? 'Phản ứng được giữ trong lịch sử, nhưng không tạo chỉ số thống kê.' : 'Bản ZIP có thông tin hội thoại nhưng không chứa tin nhắn có thời gian hợp lệ.'}</p>
-          {messages.length > 0 && <button type="button" onClick={onOpenTranscript}>Mở hội thoại gốc</button>}
+          <h2>{messages.length ? t('app.noStatsMessagesTitle') : t('app.emptyConversationTitle')}</h2>
+          <p>{messages.length ? t('app.reactionsOnlyDesc') : t('app.emptyConversationDesc')}</p>
+          {messages.length > 0 && <button type="button" onClick={onOpenTranscript}>{t('app.openOriginalTranscript')}</button>}
         </section>
       )}
-      <p className="conversation-date-note">Mốc ngày dùng múi giờ trên thiết bị: {date}.</p>
+      <p className="conversation-date-note">{t('app.deviceTimezoneDate', { date })}</p>
     </main>
   );
 }
@@ -273,6 +278,8 @@ export default function App() {
   const [currentView, setCurrentView] = useState('overview');
   const [viewerRequest, setViewerRequest] = useState(null);
   const [settings, setSettings] = useState(() => loadAppSettings());
+  const languageRef = useRef(settings.language);
+  languageRef.current = settings.language;
   const [theme, setTheme] = useState(() => readCurrentTheme());
   const [settingsTab, setSettingsTab] = useState(null);
   const settingsOpen = settingsTab !== null;
@@ -338,7 +345,7 @@ export default function App() {
         ? current
         : saved[0]?.id || null);
     }).catch((error) => {
-      if (active) setStorageError(error?.message || 'Không thể mở dữ liệu đã lưu trên thiết bị.');
+      if (active) setStorageError(error?.message || translate(languageRef.current, 'app.errorOpenStorage'));
     });
     getStorageInfo().then((info) => { if (active) setStorageInfo(info); }).catch(() => {});
     return () => { active = false; };
@@ -350,6 +357,7 @@ export default function App() {
 
   useEffect(() => {
     applyMediaSizeSettings(settings);
+    applyLanguage(settings.language);
   }, [settings]);
 
   useEffect(() => {
@@ -370,7 +378,7 @@ export default function App() {
       }
     }).catch((error) => {
       if (active) {
-        setStorageError(error?.message || 'Không thể đọc tin nhắn đã lưu.');
+        setStorageError(error?.message || translate(languageRef.current, 'app.errorReadMessages'));
         setIsLoadingMessages(false);
       }
     });
@@ -404,7 +412,7 @@ export default function App() {
       });
       await finalizeImport(result);
     } catch (error) {
-      setImportError(error?.message || 'Có lỗi khi đọc hoặc lưu tệp ZIP. Dữ liệu đã lưu trước đó vẫn được giữ nguyên.');
+      setImportError(error?.message || translate(languageRef.current, 'app.errorImportFallback'));
     } finally {
       setBusy(false);
       setPhase('');
@@ -422,7 +430,7 @@ export default function App() {
       const result = await importConversations(createSampleDataset());
       await finalizeImport(result);
     } catch (error) {
-      setImportError(error?.message || 'Không thể tải dữ liệu mẫu.');
+      setImportError(error?.message || translate(languageRef.current, 'app.errorLoadSample'));
     } finally {
       setBusy(false);
       setPhase('');
@@ -440,7 +448,7 @@ export default function App() {
       setViewerRequest(null);
       await refreshStorageInfo();
     } catch (error) {
-      setStorageError(error?.message || 'Không thể xóa hội thoại khỏi thiết bị.');
+      setStorageError(error?.message || translate(languageRef.current, 'app.errorDeleteConversation'));
     }
   };
 
@@ -459,7 +467,7 @@ export default function App() {
       setViewerRequest(null);
       await refreshStorageInfo();
     } catch (error) {
-      setStorageError(error?.message || 'Không thể xóa dữ liệu cục bộ.');
+      setStorageError(error?.message || translate(languageRef.current, 'app.errorClearAll'));
     }
   };
 
@@ -471,6 +479,99 @@ export default function App() {
     ? <UploadZone compact inputRef={inputRef} onFile={handleImport} busy={busy} />
     : null;
 
+  return (
+    <I18nProvider language={settings.language}>
+      <AppShell
+        hasConversations={hasConversations}
+        inputAction={inputAction}
+        setSidebarOpen={setSidebarOpen}
+        theme={theme}
+        handleToggleTheme={handleToggleTheme}
+        handleOpenSettings={handleOpenSettings}
+        handleGoHome={handleGoHome}
+        importSummary={importSummary}
+        importError={importError}
+        phase={phase}
+        storageError={storageError}
+        importProgress={importProgress}
+        setImportSummary={setImportSummary}
+        setImportError={setImportError}
+        setStorageError={setStorageError}
+        conversations={conversations}
+        selectedId={selectedId}
+        query={query}
+        setQuery={setQuery}
+        setSelectedId={setSelectedId}
+        setViewerRequest={setViewerRequest}
+        setCurrentView={setCurrentView}
+        sidebarOpen={sidebarOpen}
+        storageInfo={storageInfo}
+        handleClearAllData={handleClearAllData}
+        selectedConversation={selectedConversation}
+        selectedMessages={selectedMessages}
+        settings={settings}
+        messagesPending={messagesPending}
+        currentView={currentView}
+        handleDeleteConversation={handleDeleteConversation}
+        viewerRequest={viewerRequest}
+        settingsOpen={settingsOpen}
+        inputRef={inputRef}
+        handleImport={handleImport}
+        handleLoadSample={handleLoadSample}
+        busy={busy}
+        settingsTab={settingsTab}
+        handleUpdateSettings={handleUpdateSettings}
+        handleThemeChange={handleThemeChange}
+        setSettingsTab={setSettingsTab}
+      />
+    </I18nProvider>
+  );
+}
+
+function AppShell({
+  hasConversations,
+  inputAction,
+  setSidebarOpen,
+  theme,
+  handleToggleTheme,
+  handleOpenSettings,
+  handleGoHome,
+  importSummary,
+  importError,
+  phase,
+  storageError,
+  importProgress,
+  setImportSummary,
+  setImportError,
+  setStorageError,
+  conversations,
+  selectedId,
+  query,
+  setQuery,
+  setSelectedId,
+  setViewerRequest,
+  setCurrentView,
+  sidebarOpen,
+  storageInfo,
+  handleClearAllData,
+  selectedConversation,
+  selectedMessages,
+  settings,
+  messagesPending,
+  currentView,
+  handleDeleteConversation,
+  viewerRequest,
+  settingsOpen,
+  inputRef,
+  handleImport,
+  handleLoadSample,
+  busy,
+  settingsTab,
+  handleUpdateSettings,
+  handleThemeChange,
+  setSettingsTab,
+}) {
+  const { lang, t } = useI18n();
   return (
     <div className={`app-shell${hasConversations ? ' has-conversations' : ''}`}>
       <Navbar
@@ -499,7 +600,7 @@ export default function App() {
               {storageError && (
                 <div className="storage-error" role="alert">
                   <span>{storageError}</span>
-                  <button type="button" className="import-feedback-dismiss" aria-label="Đóng thông báo lỗi" onClick={() => setStorageError('')}>✕</button>
+                  <button type="button" className="import-feedback-dismiss" aria-label={t('import.dismissErrorAria')} onClick={() => setStorageError('')}>✕</button>
                 </div>
               )}
             </div>
@@ -532,21 +633,22 @@ export default function App() {
           )}
           {viewerRequest?.conversationId === selectedConversation?.id && (
             <ErrorBoundary
+              language={lang}
               onReset={() => setViewerRequest(null)}
               fallback={({ error, reset }) => (
                 <div className="viewer-backdrop" onMouseDown={reset}>
                   <div className="viewer-modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()} style={{ height: 'auto', minHeight: 'unset', padding: '24px' }}>
                     <header className="viewer-header" style={{ border: 0, padding: 0 }}>
                       <div className="viewer-title-copy">
-                        <p className="analysis-kicker">Thông báo hệ thống</p>
-                        <h2>Không thể mở hội thoại</h2>
+                        <p className="analysis-kicker">{t('app.systemNotice')}</p>
+                        <h2>{t('app.viewerCrashTitle')}</h2>
                       </div>
-                      <button className="viewer-close-button" type="button" aria-label="Đóng" onClick={reset}>✕</button>
+                      <button className="viewer-close-button" type="button" aria-label={t('common.close')} onClick={reset}>✕</button>
                     </header>
                     <div style={{ padding: '24px 0 12px', color: 'var(--text-secondary)', fontSize: '13px' }}>
-                      <p>Đã xảy ra sự cố khi tải dữ liệu tin nhắn: <code>{error?.message || 'Lỗi không xác định'}</code></p>
+                      <p>{t('app.viewerCrashBody')} <code>{error?.message || t('common.unknownError')}</code></p>
                       <button type="button" className="error-boundary-button" onClick={reset} style={{ marginTop: '16px' }}>
-                        Đóng cửa sổ
+                        {t('app.closeWindow')}
                       </button>
                     </div>
                   </div>

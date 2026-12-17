@@ -1,5 +1,7 @@
 export const SETTINGS_STORAGE_KEY = 'hoi_am_settings';
 export const THEME_STORAGE_KEY = 'hoi_am_theme';
+export const SUPPORTED_LANGUAGES = Object.freeze(['vi', 'en']);
+export const DEFAULT_LANGUAGE = 'vi';
 
 export const MEDIA_SIZE_LIMITS = Object.freeze({
   gif: Object.freeze({ min: 120, max: 480, step: 20, default: 280 }),
@@ -41,6 +43,7 @@ export const DEFAULT_EXTERNAL_MEDIA_POLICY = Object.freeze({
 });
 
 export const DEFAULT_SETTINGS = Object.freeze({
+  language: DEFAULT_LANGUAGE,
   allowExternalMediaPreview: false,
   externalMediaPolicy: DEFAULT_EXTERNAL_MEDIA_POLICY,
   analysis: DEFAULT_ANALYSIS_SETTINGS,
@@ -51,6 +54,19 @@ export const DEFAULT_SETTINGS = Object.freeze({
     video: MEDIA_SIZE_LIMITS.video.default,
   }),
 });
+
+export function normalizeLanguage(raw) {
+  return raw === 'en' ? 'en' : 'vi';
+}
+
+export function applyLanguage(language) {
+  const normalized = normalizeLanguage(language);
+  const doc = globalThis.document;
+  if (doc?.documentElement) {
+    doc.documentElement.setAttribute('lang', normalized);
+  }
+  return normalized;
+}
 
 const DOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 
@@ -219,6 +235,7 @@ export function evaluateExternalMediaUrl(rawUrl, settings) {
 
 function normalizeSettings(raw) {
   return {
+    language: normalizeLanguage(raw?.language),
     allowExternalMediaPreview: Boolean(raw?.allowExternalMediaPreview),
     externalMediaPolicy: normalizeExternalMediaPolicy(raw?.externalMediaPolicy),
     analysis: normalizeAnalysisSettings(raw?.analysis),
@@ -297,7 +314,7 @@ export function applyTheme(theme) {
   return normalized;
 }
 
-export function formatStorageBytes(bytes) {
+export function formatStorageBytes(bytes, locale = 'vi-VN') {
   const value = Number(bytes) || 0;
   if (value < 1024) return `${value} B`;
   const units = ['KB', 'MB', 'GB', 'TB'];
@@ -307,5 +324,5 @@ export function formatStorageBytes(bytes) {
     scaled /= 1024;
     unit += 1;
   }
-  return `${scaled.toLocaleString('vi-VN', { maximumFractionDigits: scaled >= 10 ? 0 : 1 })} ${units[unit]}`;
+  return `${scaled.toLocaleString(locale, { maximumFractionDigits: scaled >= 10 ? 0 : 1 })} ${units[unit]}`;
 }

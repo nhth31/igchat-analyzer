@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Menu, Moon, Settings, ShieldCheck, Sun } from 'lucide-react';
 import { applyTheme, readCurrentTheme } from '../utils/settings.js';
+import { useI18n } from '../hooks/useI18n.js';
 
 export default function Navbar({
   actionSlot,
@@ -11,6 +12,7 @@ export default function Navbar({
   onOpenSettings,
   onGoHome,
 }) {
+  const { t } = useI18n();
   const [internalTheme, setInternalTheme] = useState(() => readCurrentTheme());
   const theme = controlledTheme || internalTheme;
 
@@ -32,14 +34,14 @@ export default function Navbar({
   return (
     <header className="app-navbar">
       {showMenu && (
-        <button className="mobile-menu-button" type="button" aria-label="Mở danh sách hội thoại" onClick={onToggleSidebar}>
+        <button className="mobile-menu-button" type="button" aria-label={t('navbar.openSidebar')} onClick={onToggleSidebar}>
           <Menu size={19} aria-hidden="true" />
         </button>
       )}
       <a
         className="brand"
         href="#home"
-        aria-label="Hồi âm, trang chủ"
+        aria-label={t('navbar.brandAria')}
         onClick={onGoHome ? (event) => {
           event.preventDefault();
           onGoHome();
@@ -51,14 +53,14 @@ export default function Navbar({
       <div className="navbar-right">
         <div className="privacy-label">
           <ShieldCheck size={16} strokeWidth={1.7} aria-hidden="true" />
-          <span>Dữ liệu ở lại trên thiết bị</span>
+          <span>{t('navbar.privacyLabel')}</span>
         </div>
         <button
           className="theme-toggle-button"
           type="button"
           onClick={toggleTheme}
-          aria-label={theme === 'dark' ? 'Chuyển sang nền sáng' : 'Chuyển sang nền tối'}
-          title={theme === 'dark' ? 'Chuyển sang nền sáng' : 'Chuyển sang nền tối'}
+          aria-label={theme === 'dark' ? t('navbar.switchToLight') : t('navbar.switchToDark')}
+          title={theme === 'dark' ? t('navbar.switchToLight') : t('navbar.switchToDark')}
         >
           {theme === 'dark' ? <Sun size={17} strokeWidth={1.8} aria-hidden="true" /> : <Moon size={17} strokeWidth={1.8} aria-hidden="true" />}
         </button>
@@ -67,8 +69,8 @@ export default function Navbar({
             className="settings-toggle-button"
             type="button"
             onClick={onOpenSettings}
-            aria-label="Mở cài đặt"
-            title="Cài đặt"
+            aria-label={t('navbar.openSettings')}
+            title={t('common.settings')}
           >
             <Settings size={17} strokeWidth={1.8} aria-hidden="true" />
           </button>

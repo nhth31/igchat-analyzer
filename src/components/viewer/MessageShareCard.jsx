@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Play,
 } from 'lucide-react';
+import { useI18n } from '../../hooks/useI18n.js';
 import { tokenizeMessageContent } from '../../utils/messageDisplay.js';
 import { evaluateExternalMediaUrl } from '../../utils/settings.js';
 
@@ -52,6 +53,7 @@ export function MessageShareCard({
   externalMediaPolicy = null,
   onOpenSettings,
 }) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [gifFailed, setGifFailed] = useState(false);
 
@@ -89,9 +91,12 @@ export function MessageShareCard({
             href={link}
             target="_blank"
             rel="noopener noreferrer"
-            aria-label={`Mở ${classified.label}${owner ? ` của @${owner}` : ''}`}
+            aria-label={t('viewer.openShareAria', {
+              label: classified.label,
+              ownerPart: owner ? t('viewer.ownerPart', { owner }) : '',
+            })}
           >
-            <span>Mở liên kết</span>
+            <span>{t('viewer.openLink')}</span>
             <ExternalLink size={12} aria-hidden="true" />
           </a>
         )}
@@ -102,17 +107,21 @@ export function MessageShareCard({
           <button
             type="button"
             className="attachment-image-button share-card-gif-button"
-            onClick={() => onOpenImage({ url: link, name: owner ? `GIF · @${owner}` : 'GIF được chia sẻ', isExternal: true })}
-            aria-label="Phóng to ảnh GIF"
+            onClick={() => onOpenImage({
+              url: link,
+              name: owner ? `GIF · @${owner}` : t('viewer.sharedGifTitle'),
+              isExternal: true,
+            })}
+            aria-label={t('viewer.zoomGifAria')}
           >
             <img
               src={link}
-              alt={owner ? `GIF từ @${owner}` : 'GIF được chia sẻ'}
+              alt={owner ? t('viewer.sharedGifFrom', { owner }) : t('viewer.sharedGifTitle')}
               loading="lazy"
               referrerPolicy="no-referrer"
               onError={() => setGifFailed(true)}
             />
-            <span><ImageIcon size={14} aria-hidden="true" /> Mở GIF</span>
+            <span><ImageIcon size={14} aria-hidden="true" /> {t('viewer.openGif')}</span>
           </button>
         </div>
       )}
@@ -121,9 +130,9 @@ export function MessageShareCard({
         <div className="share-card-privacy-row">
           <p className="share-card-note">
             {externalCheck.reason === 'domain-blocked' && externalCheck.domain ? (
-              <>Tên miền <code>{externalCheck.domain}</code> chưa được cho phép xem trước ảnh/GIF.</>
+              <>{t('viewer.domainBlockedPrefix')} <code>{externalCheck.domain}</code> {t('viewer.domainBlockedSuffix')}</>
             ) : (
-              'Xem trước ảnh/GIF từ mạng ngoài đang tắt để bảo vệ quyền riêng tư.'
+              t('viewer.externalDisabledNote')
             )}
           </p>
           {onOpenSettings && (
@@ -132,14 +141,14 @@ export function MessageShareCard({
               className="share-card-settings-link"
               onClick={() => onOpenSettings('privacy')}
             >
-              Mở Cài đặt
+              {t('common.openSettings')}
             </button>
           )}
         </div>
       )}
 
       {externalCheck.allowed && gifFailed && (
-        <p className="share-card-note">Không tải được ảnh GIF xem trước (cần kết nối mạng hoặc liên kết đã hết hạn).</p>
+        <p className="share-card-note">{t('viewer.gifLoadFailed')}</p>
       )}
 
       {text && (
@@ -152,9 +161,9 @@ export function MessageShareCard({
               onClick={() => setExpanded((prev) => !prev)}
             >
               {expanded ? (
-                <><ChevronUp size={13} aria-hidden="true" /><span>Thu gọn</span></>
+                <><ChevronUp size={13} aria-hidden="true" /><span>{t('viewer.collapse')}</span></>
               ) : (
-                <><ChevronDown size={13} aria-hidden="true" /><span>Xem thêm</span></>
+                <><ChevronDown size={13} aria-hidden="true" /><span>{t('viewer.expand')}</span></>
               )}
             </button>
           )}
@@ -174,7 +183,7 @@ export function MessageShareCard({
           </a>
         )
       ) : (
-        <p className="share-card-note">Liên kết gốc không có trong bản xuất.</p>
+        <p className="share-card-note">{t('viewer.missingShareLink')}</p>
       )}
     </div>
   );

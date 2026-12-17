@@ -69,19 +69,31 @@ export function transcriptDayKey(timestamp) {
   return `${year}-${month}-${day}`;
 }
 
-const TRANSCRIPT_TIME_FORMATTER = new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit' });
-const TRANSCRIPT_DATE_FORMATTER = new Intl.DateTimeFormat('vi-VN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const TRANSCRIPT_TIME_FORMATTERS = {
+  'vi-VN': new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+  'en-US': new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }),
+};
+const TRANSCRIPT_DATE_FORMATTERS = {
+  'vi-VN': new Intl.DateTimeFormat('vi-VN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
+  'en-US': new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }),
+};
 
-export function formatTranscriptTime(timestamp) {
+export function formatTranscriptTime(timestamp, locale = 'vi-VN') {
   const date = new Date(Number(timestamp));
-  if (!Number.isFinite(date.getTime())) return 'Không rõ thời gian';
-  return TRANSCRIPT_TIME_FORMATTER.format(date);
+  if (!Number.isFinite(date.getTime())) {
+    return locale === 'en-US' ? 'Unknown time' : 'Không rõ thời gian';
+  }
+  const formatter = TRANSCRIPT_TIME_FORMATTERS[locale] || TRANSCRIPT_TIME_FORMATTERS['vi-VN'];
+  return formatter.format(date);
 }
 
-export function formatTranscriptDate(timestamp) {
+export function formatTranscriptDate(timestamp, locale = 'vi-VN') {
   const date = new Date(Number(timestamp));
-  if (!Number.isFinite(date.getTime())) return 'Không rõ ngày';
-  return TRANSCRIPT_DATE_FORMATTER.format(date);
+  if (!Number.isFinite(date.getTime())) {
+    return locale === 'en-US' ? 'Unknown date' : 'Không rõ ngày';
+  }
+  const formatter = TRANSCRIPT_DATE_FORMATTERS[locale] || TRANSCRIPT_DATE_FORMATTERS['vi-VN'];
+  return formatter.format(date);
 }
 
 export function initialTranscriptWindow(totalCount, pageSize = 400) {

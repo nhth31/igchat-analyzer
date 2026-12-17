@@ -21,7 +21,9 @@ function weekStartKey(dayKey) {
   return `${y}-${m}-${d}`;
 }
 
-export function aggregateTimelineBuckets(days = [], participants = [], granularity = 'daily') {
+const EN_MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function aggregateTimelineBuckets(days = [], participants = [], granularity = 'daily', lang = 'vi') {
   const list = Array.isArray(days) ? days : [];
   if (!list.length) return [];
 
@@ -53,8 +55,11 @@ export function aggregateTimelineBuckets(days = [], participants = [], granulari
       let dateLabel;
       if (granularity === 'monthly') {
         const [y, m] = bucketId.split('-');
+        const monthNum = Number(m);
         shortDate = `${m}/${String(y).slice(2)}`;
-        dateLabel = `Tháng ${Number(m)}/${y}`;
+        dateLabel = lang === 'en'
+          ? `${EN_MONTH_SHORT[monthNum - 1] || m} ${y}`
+          : `Tháng ${monthNum}/${y}`;
       } else {
         const [y, m, d] = bucketId.split('-');
         shortDate = multiYear ? `${d}/${m}/${String(y).slice(2)}` : `${d}/${m}`;

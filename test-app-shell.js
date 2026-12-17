@@ -47,15 +47,19 @@ test('first launch explains local processing and offers a Meta ZIP input', async
     './utils/sampleDataset.js': { __esModule: true, createSampleDataset: () => ({ conversations: [], media: [], errors: [] }) },
     './utils/settings.js': {
       __esModule: true,
+      applyLanguage: (lang) => (lang === 'en' ? 'en' : 'vi'),
       applyMediaSizeSettings: () => {},
       applyTheme: (theme) => theme || 'dark',
       loadAppSettings: () => ({
+        language: 'vi',
         allowExternalMediaPreview: false,
         mediaSizes: { gif: 280, sticker: 24, image: 320, video: 360 },
       }),
       readCurrentTheme: () => 'dark',
       saveAppSettings: (next) => next,
     },
+    './utils/i18n.js': await import('./src/utils/i18n.js'),
+    './hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
     './hooks/useAnalyzerWorker.js': { __esModule: true, useAnalyzerWorker: () => ({ stats: { totalMessages: 0, messageRatio: {} }, vocabulary: { topWords: [], topEmojis: [] }, isLoading: false }) },
     'lucide-react': { __esModule: true, ...mockedIcons },
   };
@@ -293,6 +297,7 @@ test('MessageViewerModal renders share cards, inline URLs, and reactions cleanly
     'services/analyzerClient.js': { __esModule: true, ensureSearchSession: async () => ({ sessionId: 1 }), querySearchSession: async () => ({ sessionId: 1, total: 0, indices: [] }) },
     'wasm/loader.js': { __esModule: true, initWasm: async () => {}, isWasmReady: () => false },
     'hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
+    'hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
     'hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false, useIsCoarsePointer: () => false },
     'hooks/useSwipeDismiss.js': { __esModule: true, useSwipeDismiss: () => ({ handlers: {}, dragStyle: undefined, isDragging: false }) },
     'utils/mediaExtractor.js': await import('./src/utils/mediaExtractor.js'),
@@ -442,6 +447,7 @@ test('SettingsModal renders tabbed sections for appearance, analysis, privacy, a
     },
   });
   const mocks = {
+    '../hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
     '../hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
     '../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false, useIsCoarsePointer: () => false },
     '../hooks/useSwipeDismiss.js': { __esModule: true, useSwipeDismiss: () => ({ handlers: {}, dragStyle: undefined, isDragging: false }) },
@@ -521,7 +527,11 @@ test('UploadZone renders secondary sample data button below primary ZIP button',
       return prop in target ? target[prop] : Icon;
     },
   });
-  const localRequire = (id) => (id === 'lucide-react' ? mockedIcons : nodeRequire(id));
+  const uploadMocks = {
+    '../hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
+    'lucide-react': mockedIcons,
+  };
+  const localRequire = (id) => uploadMocks[id] || nodeRequire(id);
   new Function('require', 'module', 'exports', code)(localRequire, loaded, loaded.exports);
   const UploadZone = loaded.exports.default;
 
@@ -568,7 +578,11 @@ test('MobileBottomNav renders 4 mobile navigation actions with ARIA semantics', 
       return prop in target ? target[prop] : Icon;
     },
   });
-  const localRequire = (id) => (id === 'lucide-react' ? mockedIcons : nodeRequire(id));
+  const navMocks = {
+    '../hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
+    'lucide-react': mockedIcons,
+  };
+  const localRequire = (id) => navMocks[id] || nodeRequire(id);
   new Function('require', 'module', 'exports', code)(localRequire, loaded, loaded.exports);
   const MobileBottomNav = loaded.exports.default;
 
@@ -602,6 +616,7 @@ test('DayMediaModal renders bottom sheet handle and 2-column-ready grid structur
   });
   const mocks = {
     '../services/db.js': { __esModule: true, getMediaMany: async () => new Map() },
+    '../hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
     '../hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
     '../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => true, useIsCoarsePointer: () => true },
     '../hooks/useSwipeDismiss.js': { __esModule: true, useSwipeDismiss: () => ({ handlers: {}, dragStyle: undefined, isDragging: false }) },
@@ -641,6 +656,8 @@ test('MemoriesCalendarView uses role="group", resets month jump select, and avoi
     },
   });
   const mocks = {
+    '../../hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
+    '../../utils/i18n.js': await import('./src/utils/i18n.js'),
     '../../utils/mediaExtractor.js': await import('./src/utils/mediaExtractor.js'),
     '../../services/db.js': { __esModule: true, getMediaMany: async () => new Map() },
     '../DayMediaModal.jsx': () => null,
@@ -686,6 +703,7 @@ test('TimelineCard defaults multi-year data to monthly buckets and offers granul
       XAxis: Stub,
       YAxis: Stub,
     },
+    '../../hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
     '../../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false, useIsCoarsePointer: () => false },
     '../../utils/timelineBuckets.js': await import('./src/utils/timelineBuckets.js'),
   };
@@ -722,4 +740,59 @@ test('TimelineCard defaults multi-year data to monthly buckets and offers granul
   // 800 days spans ~27 months (far fewer than 800 daily buttons!)
   const pickerButtons = markup.match(/class="timeline-day-picker"[\s\S]*?<\/div>/)?.[0]?.match(/<button /g) || [];
   assert.ok(pickerButtons.length >= 26 && pickerButtons.length <= 28, `Expected ~27 monthly buttons, got ${pickerButtons.length}`);
+});
+
+test('I18nProvider renders English UI across SettingsModal and UploadZone when language is set to en', async () => {
+  const { I18nProvider } = await import('./src/hooks/useI18n.js');
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const Icon = () => createElement('svg', { 'aria-hidden': true });
+  const mockedIcons = new Proxy({ __esModule: true }, {
+    get(target, prop) {
+      return prop in target ? target[prop] : Icon;
+    },
+  });
+
+  const settingsSource = await readFile(new URL('./src/components/SettingsModal.jsx', import.meta.url), 'utf8');
+  const { code: settingsCode } = await transform(settingsSource, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const settingsMod = { exports: {} };
+  const settingsMocks = {
+    '../hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
+    '../hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
+    '../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false, useIsCoarsePointer: () => false },
+    '../hooks/useSwipeDismiss.js': { __esModule: true, useSwipeDismiss: () => ({ handlers: {}, dragStyle: undefined, isDragging: false }) },
+    '../utils/settings.js': await import('./src/utils/settings.js'),
+    'lucide-react': mockedIcons,
+  };
+  new Function('require', 'module', 'exports', settingsCode)(
+    (id) => settingsMocks[id] || nodeRequire(id),
+    settingsMod,
+    settingsMod.exports,
+  );
+  const SettingsModal = settingsMod.exports.default;
+
+  const enMarkup = renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      { language: 'en' },
+      createElement(SettingsModal, {
+        settings: {
+          language: 'en',
+          allowExternalMediaPreview: false,
+          mediaSizes: { gif: 280, sticker: 24, image: 320, video: 360 },
+        },
+        onUpdateSettings: () => {},
+        theme: 'dark',
+        onThemeChange: () => {},
+        onClose: () => {},
+      }),
+    ),
+  );
+
+  assert.match(enMarkup, />Settings<\/h2>/);
+  assert.match(enMarkup, />Display<\/span>/);
+  assert.match(enMarkup, />Analysis<\/span>/);
+  assert.match(enMarkup, />Privacy<\/span>/);
+  assert.match(enMarkup, />Storage<\/span>/);
+  assert.match(enMarkup, /Display language/);
+  assert.match(enMarkup, /id="setting-language-en"[^>]*aria-pressed="true"/);
 });

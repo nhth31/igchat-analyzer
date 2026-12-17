@@ -1,15 +1,23 @@
+import { useI18n } from '../../hooks/useI18n.js';
+
 const HOUR_RANGES = [
-  { key: 'nightOwl', label: 'Khuya', range: '00:00 – 05:59' },
-  { key: 'earlyBird', label: 'Buổi sáng', range: '06:00 – 11:59' },
-  { key: 'afternoon', label: 'Buổi chiều', range: '12:00 – 17:59' },
-  { key: 'evening', label: 'Buổi tối', range: '18:00 – 23:59' },
+  { key: 'nightOwl', labelKey: 'habit.nightOwl', range: '00:00 – 05:59' },
+  { key: 'earlyBird', labelKey: 'habit.earlyBird', range: '06:00 – 11:59' },
+  { key: 'afternoon', labelKey: 'habit.afternoon', range: '12:00 – 17:59' },
+  { key: 'evening', labelKey: 'habit.evening', range: '18:00 – 23:59' },
 ];
 const COLORS = ['#4f7c67', '#b78a4f', '#7b8f9a', '#9c8294'];
 
 export default function HabitTimeCard({ distribution = {}, participants = [] }) {
+  const { t, formatNumber } = useI18n();
   const rows = HOUR_RANGES.map((bucket) => {
     const values = participants.map((name) => Number(distribution[name]?.[bucket.key] || 0));
-    return { ...bucket, values, total: values.reduce((sum, value) => sum + value, 0) };
+    return {
+      ...bucket,
+      label: t(bucket.labelKey),
+      values,
+      total: values.reduce((sum, value) => sum + value, 0),
+    };
   });
   const max = Math.max(1, ...rows.map((row) => row.total));
 
@@ -17,18 +25,18 @@ export default function HabitTimeCard({ distribution = {}, participants = [] }) 
     <section className="habit-card" aria-labelledby="habit-title">
       <div className="section-title-line">
         <div>
-          <p className="analysis-kicker">Thời điểm gửi</p>
-          <h2 id="habit-title">Khi cuộc trò chuyện thức dậy</h2>
+          <p className="analysis-kicker">{t('habit.kicker')}</p>
+          <h2 id="habit-title">{t('habit.title')}</h2>
         </div>
       </div>
       {rows.every((row) => row.total === 0) ? (
-        <p className="card-empty-state">Chưa có dữ liệu thời gian để so sánh.</p>
+        <p className="card-empty-state">{t('habit.empty')}</p>
       ) : (
         <div className="habit-rows">
           {rows.map((row) => (
             <div className="habit-row" key={row.key}>
               <div className="habit-label"><strong>{row.label}</strong><span>{row.range}</span></div>
-              <div className="habit-track" aria-label={`${row.label}: ${row.total} tin nhắn`}>
+              <div className="habit-track" aria-label={t('habit.trackAria', { label: row.label, count: formatNumber(row.total) })}>
                 {row.values.map((value, index) => value > 0 && (
                   <span key={participants[index]} style={{ width: `${(value / max) * 100}%`, backgroundColor: COLORS[index % COLORS.length] }} />
                 ))}

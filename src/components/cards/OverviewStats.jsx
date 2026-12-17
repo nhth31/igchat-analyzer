@@ -1,9 +1,12 @@
-function formatAverage(value, suffix) {
+import { useI18n } from '../../hooks/useI18n.js';
+
+function formatAverage(value, suffix, formatNumber) {
   if (value == null) return '—';
-  return `${Number(value).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}${suffix}`;
+  return `${formatNumber(value, { maximumFractionDigits: 1 })}${suffix}`;
 }
 
 export default function OverviewStats({ stats, participants = [], analysisSettings = null, onSelectDate }) {
+  const { t, formatNumber } = useI18n();
   const participantNames = (participants.length ? participants : Object.keys(stats?.messageRatio || {}))
     .map((item) => typeof item === 'string' ? item : item?.name)
     .filter(Boolean);
@@ -19,36 +22,51 @@ export default function OverviewStats({ stats, participants = [], analysisSettin
     : 3;
   const resetHourLabel = `${String(initiatorResetHour).padStart(2, '0')}:00`;
 
-  let streakNote = 'có tin nhắn liên tiếp';
+  let streakNote = t('overview.streakDefault');
   if (stats?.maxStreakRange) {
     if (stats.maxStreak === 1) {
-      streakNote = `Ngày ${stats.maxStreakRange.startDate}`;
+      streakNote = t('overview.streakSingle', { date: stats.maxStreakRange.startDate });
     } else if (stats.maxStreak > 1) {
-      streakNote = `Từ ${stats.maxStreakRange.startDate} đến ${stats.maxStreakRange.endDate}`;
+      streakNote = t('overview.streakRange', {
+        start: stats.maxStreakRange.startDate,
+        end: stats.maxStreakRange.endDate,
+      });
     }
   }
 
   const responseNote = stats?.fastestResponder
-    ? `⚡ ${stats.fastestResponder} trả lời nhanh hơn`
-    : `khoảng 0s – ${maxResponseHours} tiếng`;
+    ? t('overview.fastestNote', { name: stats.fastestResponder })
+    : t('overview.responseRange', { hours: maxResponseHours });
 
   const metrics = [
     {
-      label: 'Tin nhắn',
-      value: Number(stats?.totalMessages || 0).toLocaleString('vi-VN'),
-      note: excludeReactions ? 'đã lọc phản ứng' : 'bao gồm phản ứng',
+      label: t('overview.metricMessages'),
+      value: formatNumber(stats?.totalMessages || 0),
+      note: excludeReactions ? t('overview.noteExcluded') : t('overview.noteIncluded'),
     },
-    { label: 'Trung bình mỗi ngày', value: formatAverage(stats?.avgMessagesPerDay, ''), note: 'tin nhắn / ngày' },
-    { label: 'Chuỗi ngày dài nhất', value: `${Number(stats?.maxStreak || 0)} ngày`, note: streakNote },
-    { label: 'Thời gian phản hồi', value: formatAverage(stats?.avgResponseMinutes, ' phút'), note: responseNote },
+    {
+      label: t('overview.metricAvgPerDay'),
+      value: formatAverage(stats?.avgMessagesPerDay, '', formatNumber),
+      note: t('overview.noteAvgPerDay'),
+    },
+    {
+      label: t('overview.metricMaxStreak'),
+      value: t('overview.daysValue', { count: Number(stats?.maxStreak || 0) }),
+      note: streakNote,
+    },
+    {
+      label: t('overview.metricResponse'),
+      value: formatAverage(stats?.avgResponseMinutes, t('overview.minutesSuffix'), formatNumber),
+      note: responseNote,
+    },
   ];
 
   return (
-    <section className="overview-section" aria-label="Tổng quan hội thoại">
+    <section className="overview-section" aria-label={t('overview.aria')}>
       <div className="section-title-line">
         <div>
-          <p className="analysis-kicker">Một cái nhìn chung</p>
-          <h2>Tổng quan</h2>
+          <p className="analysis-kicker">{t('overview.kicker')}</p>
+          <h2>{t('overview.title')}</h2>
         </div>
         <div className="section-title-right">
           {stats?.peakDay && (
@@ -56,16 +74,18 @@ export default function OverviewStats({ stats, participants = [], analysisSettin
               type="button"
               className="peak-day-badge"
               onClick={() => onSelectDate?.(stats.peakDay.key)}
-              title={`Xem lại ngày kỷ lục ${stats.peakDay.date}`}
+              title={t('overview.peakTitle', { date: stats.peakDay.date })}
             >
-              <span className="peak-day-label">Kỷ lục:</span>
+              <span className="peak-day-label">{t('overview.peakLabel')}</span>
               <strong>{stats.peakDay.date}</strong>
-              <span className="peak-day-count">· {Number(stats.peakDay.messageCount).toLocaleString('vi-VN')} tin</span>
+              <span className="peak-day-count">
+                {t('overview.peakCount', { count: formatNumber(stats.peakDay.messageCount) })}
+              </span>
               <span className="peak-day-arrow" aria-hidden="true">↗</span>
             </button>
           )}
           <span className="metric-footnote">
-            {excludeReactions ? 'Phản ứng không tính vào số liệu.' : 'Đang tính cả tin nhắn phản ứng.'}
+            {excludeReactions ? t('overview.footnoteExcluded') : t('overview.footnoteIncluded')}
           </span>
         </div>
       </div>
@@ -79,7 +99,7 @@ export default function OverviewStats({ stats, participants = [], analysisSettin
         ))}
       </div>
       {!!participantNames.length && (
-        <div className="participant-cards" aria-label="Chi tiết theo từng người tham gia">
+        <div className="participant-cards" aria-label={t('overview.participantsAria')}>
           {participantNames.map((name, index) => {
             const pStat = stats?.participantStats?.[name];
             const count = pStat ? pStat.messageCount : 0;
@@ -95,35 +115,47 @@ export default function OverviewStats({ stats, participants = [], analysisSettin
                 <div className="participant-card-header">
                   <span className={`participant-swatch swatch-${index % 4}`} aria-hidden="true" />
                   <span className="participant-name">{name}</span>
-                  {isFastest && <span className="fastest-badge" title="Trả lời tin nhắn nhanh hơn">⚡ Nhanh hơn</span>}
+                  {isFastest && (
+                    <span className="fastest-badge" title={t('overview.fastestBadgeTitle')}>
+                      {t('overview.fastestBadge')}
+                    </span>
+                  )}
                 </div>
                 <div className="participant-card-body">
                   <div className="participant-card-stat">
-                    <span className="stat-label">Số tin nhắn:</span>
+                    <span className="stat-label">{t('overview.participantMsgLabel')}</span>
                     <span className="stat-value-group">
-                      <strong>{Number(count).toLocaleString('vi-VN')} tin</strong>
-                      <span className="stat-sub">({Number(ratio).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%)</span>
+                      <strong>{t('overview.participantMsgValue', { count: formatNumber(count) })}</strong>
+                      <span className="stat-sub">({formatNumber(ratio, { maximumFractionDigits: 1 })}%)</span>
                     </span>
                   </div>
                   <div className="participant-card-stat">
-                    <span className="stat-label">Thời gian phản hồi:</span>
+                    <span className="stat-label">{t('overview.participantRespLabel')}</span>
                     <span className="stat-value-group">
-                      <strong>{respMinutes != null ? `${Number(respMinutes).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} phút` : '—'}</strong>
+                      <strong>
+                        {respMinutes != null
+                          ? t('overview.participantRespValue', { minutes: formatNumber(respMinutes, { maximumFractionDigits: 1 }) })
+                          : '—'}
+                      </strong>
                     </span>
                   </div>
                   <div className="participant-card-stat">
-                    <span className="stat-label" title={`Tin nhắn đầu tiên sau mốc ${resetHourLabel}`}>
-                      Mở lời đầu ngày ({resetHourLabel}):
+                    <span className="stat-label" title={t('overview.participantInitTitle', { time: resetHourLabel })}>
+                      {t('overview.participantInitLabel', { time: resetHourLabel })}
                     </span>
                     <span className="stat-value-group">
-                      <strong>{initiatorCount.toLocaleString('vi-VN')} lần</strong>
-                      <span className="stat-sub">({Number(initiatorRatio).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%)</span>
+                      <strong>{t('overview.participantInitValue', { count: formatNumber(initiatorCount) })}</strong>
+                      <span className="stat-sub">({formatNumber(initiatorRatio, { maximumFractionDigits: 1 })}%)</span>
                     </span>
                   </div>
                   <div className="participant-card-stat">
-                    <span className="stat-label">Độ dài tb:</span>
+                    <span className="stat-label">{t('overview.participantWordsLabel')}</span>
                     <span className="stat-value-group">
-                      <strong>{avgWords > 0 ? `${Number(avgWords).toLocaleString('vi-VN')} từ/tin` : '—'}</strong>
+                      <strong>
+                        {avgWords > 0
+                          ? t('overview.participantWordsValue', { words: formatNumber(avgWords) })
+                          : '—'}
+                      </strong>
                     </span>
                   </div>
                 </div>
