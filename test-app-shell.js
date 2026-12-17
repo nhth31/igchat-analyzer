@@ -485,3 +485,41 @@ test('DayMediaModal renders bottom sheet handle and 2-column-ready grid structur
   assert.match(markup, /class="sheet-drag-handle"/);
   assert.match(markup, /class="day-media-grid"/);
 });
+
+test('MemoriesCalendarView uses role="group", resets month jump select, and avoids video/audio DOM media tags on grid', async () => {
+  const source = await readFile(new URL('./src/components/cards/MemoriesCalendarView.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const Icon = () => createElement('svg', { 'aria-hidden': true });
+  const mockedIcons = new Proxy({ __esModule: true }, {
+    get(target, prop) {
+      return prop in target ? target[prop] : Icon;
+    },
+  });
+  const mocks = {
+    '../../utils/mediaExtractor.js': await import('./src/utils/mediaExtractor.js'),
+    '../../services/db.js': { __esModule: true, getMediaMany: async () => new Map() },
+    '../DayMediaModal.jsx': () => null,
+    'lucide-react': mockedIcons,
+  };
+  const localRequire = (id) => mocks[id] || nodeRequire(id);
+  new Function('require', 'module', 'exports', code)(localRequire, loaded, loaded.exports);
+  const MemoriesCalendarView = loaded.exports.default;
+
+  const markup = renderToStaticMarkup(createElement(MemoriesCalendarView, {
+    conversation: { id: 'chat_mem', title: 'Memories', participants: [{ name: 'A' }, { name: 'B' }] },
+    messages: [
+      { sender_name: 'A', timestamp_ms: new Date(2026, 4, 10, 9, 0).getTime(), videos: [{ uri: 'videos/clip.mp4' }] },
+      { sender_name: 'B', timestamp_ms: new Date(2026, 6, 12, 9, 0).getTime(), audio_files: [{ uri: 'audio/note.mp3' }] },
+    ],
+    onSelectDate: () => {},
+    onSelectMessage: () => {},
+  }));
+
+  assert.match(markup, /class="memories-month-grid" role="group"/);
+  assert.doesNotMatch(markup, /role="grid"/);
+  assert.doesNotMatch(markup, /<video/);
+  assert.doesNotMatch(markup, /<audio/);
+  assert.match(markup, /aria-label="Nhảy nhanh đến tháng"/);
+});

@@ -104,6 +104,7 @@ function DayMediaItem({ item, blob, loaded, onOpenLightbox, onSelectMessage }) {
 export default function DayMediaModal({ day, conversation, onClose, onSelectDate, onSelectMessage }) {
   const dialogRef = useRef(null);
   const bodyRef = useRef(null);
+  const lightboxRef = useRef(null);
   const isMobile = useIsMobile();
   const [lightboxItemId, setLightboxItemId] = useState(null);
   const [lightboxBlobUrl, setLightboxBlobUrl] = useState('');
@@ -195,10 +196,14 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
   }, [lightboxItem, canGoPrev, canGoNext, imageItems, lightboxIndex]);
 
   useModalFocus(dialogRef, {
-    onEscape: () => {
-      if (lightboxItemId) setLightboxItemId(null);
-      else onClose?.();
-    },
+    paused: Boolean(lightboxItem),
+    onEscape: () => onClose?.(),
+  });
+
+  useModalFocus(lightboxRef, {
+    active: Boolean(lightboxItem && lightboxBlobUrl),
+    lockScroll: false,
+    onEscape: () => setLightboxItemId(null),
   });
 
   const sheetSwipe = useSwipeDismiss({
@@ -286,6 +291,8 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
 
         {lightboxItem && lightboxBlobUrl && (
           <div
+            ref={lightboxRef}
+            tabIndex={-1}
             className="image-lightbox"
             role="dialog"
             aria-modal="true"

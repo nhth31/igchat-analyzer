@@ -1363,6 +1363,26 @@ test('settings helpers default allowExternalMediaPreview and mediaSizes, clamp v
   }
 });
 
+test('transcriptWindow stays full pageSize when jumping near the end of a conversation', async () => {
+  const { transcriptWindow } = await import('./src/utils/transcriptSearch.js');
+
+  assert.deepEqual(transcriptWindow(1000, 990, 400), { start: 600, end: 1000 });
+  assert.deepEqual(transcriptWindow(1000, 10, 400), { start: 0, end: 400 });
+  assert.deepEqual(transcriptWindow(1200, 377, 400), { start: 177, end: 577 });
+  assert.deepEqual(transcriptWindow(250, 240, 400), { start: 0, end: 250 });
+});
+
+test('wordAnalysis consolidates fallback implementation and encoding avoids deprecated escape()', async () => {
+  const wordMain = await import('./src/utils/wordAnalysis.js');
+  const wordFallback = await import('./src/utils/wordAnalysis.fallback.js');
+  assert.strictEqual(wordMain.analyzeVocabularyJs, wordFallback.analyzeVocabularyJs);
+  assert.strictEqual(wordMain.isSystemMessageTextJs, wordFallback.isSystemMessageTextJs);
+
+  const { readFile } = await import('node:fs/promises');
+  const encodingSource = await readFile(new URL('./src/utils/encoding.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(encodingSource, /\bescape\s*\(/);
+});
+
 
 
 

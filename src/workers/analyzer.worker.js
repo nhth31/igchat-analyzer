@@ -116,6 +116,8 @@ self.onmessage = async (e) => {
       if (options?.caseSensitive && typeof engine.has_raw === 'function' && !engine.has_raw()) {
         if (rawBytes && rawLens && typeof engine.populate_raw === 'function') {
           engine.populate_raw(rawBytes, rawLens);
+          activeSearch.rawBytes = null;
+          activeSearch.rawLens = null;
         }
       }
 

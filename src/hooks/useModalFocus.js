@@ -21,12 +21,18 @@ export function useModalFocus(containerRef, {
   initialFocusRef,
   lockScroll = true,
   active = true,
+  paused = false,
 } = {}) {
   const escapeRef = useRef(onEscape);
+  const pausedRef = useRef(paused);
 
   useEffect(() => {
     escapeRef.current = onEscape;
   }, [onEscape]);
+
+  useEffect(() => {
+    pausedRef.current = paused;
+  }, [paused]);
 
   useEffect(() => {
     if (!active) return undefined;
@@ -40,6 +46,7 @@ export function useModalFocus(containerRef, {
     target?.focus?.({ preventScroll: true });
 
     const handleKeyDown = (event) => {
+      if (pausedRef.current) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         escapeRef.current?.(event);

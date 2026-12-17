@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
@@ -51,6 +51,8 @@ import {
 import { collectSearchWorkerPayload } from '../utils/wasmPack.js';
 
 const PAGE_SIZE = 400;
+const MAX_RENDERED_WINDOW = 1200;
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 const MAX_SEARCH_RESULTS = 500;
 const INITIAL_SEARCH_RENDER = 60;
 const SEARCH_RENDER_STEP = 100;
@@ -438,7 +440,7 @@ function messageDomId(message, index) {
   return `transcript-message-${index}`;
 }
 
-function MessageRow({
+const MessageRow = memo(function MessageRow({
   message,
   index,
   conversationId,
@@ -521,7 +523,7 @@ function MessageRow({
       </article>
     </>
   );
-}
+});
 
 function SearchResult({ message, index, onJump, participantIndex }) {
   const snippet = buildSearchResultSnippet(message);
@@ -550,8 +552,11 @@ export default function MessageViewerModal({
   onClose,
 }) {
   const dialogRef = useRef(null);
+  const lightboxRef = useRef(null);
+  const reactionSheetRef = useRef(null);
   const searchInputRef = useRef(null);
   const scrollContainerRef = useRef(null);
+  const scrollAnchorRef = useRef(null);
   const searchResultsRef = useRef(null);
   const scrollRafRef = useRef(null);
   const highlightTimerRef = useRef(null);
@@ -924,28 +929,86 @@ export default function MessageViewerModal({
       const containerRect = container.getBoundingClientRect();
       const targetY = containerRect.top + 45;
       const messageEls = container.querySelectorAll('.transcript-message');
-      for (const el of messageEls) {
-        const rect = el.getBoundingClientRect();
+      if (!messageEls.length) return;
+
+      let low = 0;
+      let high = messageEls.length - 1;
+      let match = null;
+      while (low <= high) {
+        const mid = (low + high) >> 1;
+        const rect = messageEls[mid].getBoundingClientRect();
         if (rect.bottom >= targetY) {
-          const ts = el.getAttribute('data-timestamp');
-          const numTs = Number(ts);
-          if (Number.isFinite(numTs) && numTs > 0) {
-            setCurrentViewTimestamp(numTs);
-          }
-          break;
+          match = messageEls[mid];
+          high = mid - 1;
+        } else {
+          low = mid + 1;
+        }
+      }
+
+      if (match) {
+        const numTs = Number(match.getAttribute('data-timestamp'));
+        if (Number.isFinite(numTs) && numTs > 0) {
+          setCurrentViewTimestamp((prev) => (
+            transcriptDayKey(prev) === transcriptDayKey(numTs) ? prev : numTs
+          ));
         }
       }
     });
   };
 
+  const captureScrollAnchor = (minIndex, maxExclusiveIndex) => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const containerTop = container.getBoundingClientRect().top;
+    const messageEls = container.querySelectorAll('.transcript-message');
+    let fallbackAnchor = null;
+    for (let i = 0; i < messageEls.length; i++) {
+      const el = messageEls[i];
+      const idx = Number(el.id.replace('transcript-message-', ''));
+      if (!Number.isFinite(idx) || idx < minIndex || idx >= maxExclusiveIndex) continue;
+      const rect = el.getBoundingClientRect();
+      if (!fallbackAnchor) {
+        fallbackAnchor = { id: el.id, top: rect.top };
+      }
+      if (rect.bottom >= containerTop) {
+        scrollAnchorRef.current = { id: el.id, top: rect.top };
+        return;
+      }
+    }
+    scrollAnchorRef.current = fallbackAnchor;
+  };
+
+  useIsomorphicLayoutEffect(() => {
+    const anchor = scrollAnchorRef.current;
+    const container = scrollContainerRef.current;
+    if (!anchor || !container) return;
+    scrollAnchorRef.current = null;
+    const el = document.getElementById(anchor.id);
+    if (!el) return;
+    const delta = el.getBoundingClientRect().top - anchor.top;
+    if (delta !== 0) {
+      container.scrollTop += delta;
+    }
+  }, [visibleStart, visibleEnd]);
+
   useModalFocus(dialogRef, {
     initialFocusRef: isMobile ? undefined : searchInputRef,
-    active: focusTrapActive,
-    onEscape: () => {
-      if (lightbox) setLightbox(null);
-      else if (activeReactionDetail) setActiveReactionDetail(null);
-      else onClose?.();
-    },
+    paused: !focusTrapActive || Boolean(lightbox || activeReactionDetail),
+    onEscape: () => onClose?.(),
+  });
+
+  useModalFocus(reactionSheetRef, {
+    active: Boolean(activeReactionDetail),
+    paused: !focusTrapActive,
+    lockScroll: false,
+    onEscape: () => setActiveReactionDetail(null),
+  });
+
+  useModalFocus(lightboxRef, {
+    active: Boolean(lightbox),
+    paused: !focusTrapActive,
+    lockScroll: false,
+    onEscape: () => setLightbox(null),
   });
 
   const lightboxSwipe = useSwipeDismiss({
@@ -1276,8 +1339,9 @@ export default function MessageViewerModal({
           <div className="transcript-scroll" ref={scrollContainerRef} onScroll={handleScroll} aria-label="Toàn bộ tin nhắn theo thời gian">
             {visibleStart > 0 && (
               <button className="load-older-messages" type="button" onClick={() => {
-                const end = visibleStart;
-                const start = Math.max(0, end - PAGE_SIZE);
+                const start = Math.max(0, visibleStart - PAGE_SIZE);
+                const end = Math.min(visibleEnd, start + MAX_RENDERED_WINDOW);
+                captureScrollAnchor(start, end);
                 setVisibleStart(start);
                 setVisibleEnd(end);
               }}>
@@ -1306,12 +1370,15 @@ export default function MessageViewerModal({
             })}
             {visibleEnd < sortedMessages.length && (
               <button className="load-older-messages" type="button" onClick={() => {
-                const start = visibleEnd;
-                const end = Math.min(sortedMessages.length, start + PAGE_SIZE);
+                const end = Math.min(sortedMessages.length, visibleEnd + PAGE_SIZE);
+                const start = Math.max(visibleStart, end - MAX_RENDERED_WINDOW);
+                if (start > visibleStart) {
+                  captureScrollAnchor(start, end);
+                }
                 setVisibleStart(start);
                 setVisibleEnd(end);
               }}>
-                Xem tin nhắn mới hơn
+                Xem {Math.min(PAGE_SIZE, sortedMessages.length - visibleEnd).toLocaleString('vi-VN')} tin nhắn mới hơn
               </button>
             )}
             {!visibleMessages.length && <p className="viewer-empty">Bản xuất không có tin nhắn để hiển thị.</p>}
@@ -1323,7 +1390,14 @@ export default function MessageViewerModal({
             className="reaction-detail-backdrop"
             onMouseDown={(event) => { if (event.target === event.currentTarget) setActiveReactionDetail(null); }}
           >
-            <div className="reaction-detail-sheet" role="dialog" aria-modal="true" aria-label="Chi tiết cảm xúc">
+            <div
+              ref={reactionSheetRef}
+              tabIndex={-1}
+              className="reaction-detail-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Chi tiết cảm xúc"
+            >
               <div className="reaction-detail-header">
                 <div className="reaction-detail-title">
                   <span className="reaction-detail-emoji" aria-hidden="true">{activeReactionDetail.emoji}</span>
@@ -1355,6 +1429,8 @@ export default function MessageViewerModal({
         )}
         {lightbox && (
           <div
+            ref={lightboxRef}
+            tabIndex={-1}
             className="image-lightbox"
             role="dialog"
             aria-modal="true"

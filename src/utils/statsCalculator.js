@@ -40,7 +40,8 @@ export function calculateConversationStats(messages = [], participants = []) {
   if (wasmCore.isReady) {
     try {
       return calculateConversationStatsWasm(messages, participants);
-    } catch {
+    } catch (err) {
+      console.warn('WASM calculateConversationStats failed, falling back to JS:', err);
       return calculateConversationStatsJs(messages, participants);
     }
   }

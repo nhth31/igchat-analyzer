@@ -1,5 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Navbar from './components/Navbar.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import UploadZone from './components/UploadZone.jsx';
@@ -84,7 +83,7 @@ function ImportFeedback({ summary, error, phase, onDismiss }) {
   );
 }
 
-function FirstLaunch({ inputRef, onFile, onLoadSample, busy, summary, error, phase }) {
+function FirstLaunch({ inputRef, onFile, onLoadSample, busy, summary, error, phase, onDismissFeedback }) {
   return (
     <main id="home" className="welcome-main">
       <section className="welcome-copy" aria-labelledby="welcome-title">
@@ -96,7 +95,7 @@ function FirstLaunch({ inputRef, onFile, onLoadSample, busy, summary, error, pha
         </p>
         <UploadZone inputRef={inputRef} onFile={onFile} onLoadSample={onLoadSample} busy={busy} />
         <p className="file-hint">Instagram hoặc Messenger · Không cần giải nén</p>
-        <ImportFeedback summary={summary} error={error} phase={phase} />
+        <ImportFeedback summary={summary} error={error} phase={phase} onDismiss={onDismissFeedback} />
       </section>
 
       <section className="archive-note" aria-label="Thông tin riêng tư">
@@ -110,7 +109,7 @@ function FirstLaunch({ inputRef, onFile, onLoadSample, busy, summary, error, pha
   );
 }
 
-function ConversationOverview({ conversation, messages, currentView = 'overview', onChangeView, onOpenSidebar, onSelectDate, onSelectMessage, onOpenTranscript, onDelete }) {
+function ConversationOverview({ conversation, messages, isLoadingMessages = false, currentView = 'overview', onChangeView, onOpenSidebar, onSelectDate, onSelectMessage, onOpenTranscript, onDelete }) {
   const participantList = conversation.participants || EMPTY_PARTICIPANTS;
   const participants = useMemo(
     () => participantList.map((item) => typeof item === 'string' ? item : item?.name).filter(Boolean),
@@ -172,11 +171,15 @@ function ConversationOverview({ conversation, messages, currentView = 'overview'
         </div>
       </div>
 
-      {isLoading ? (
+      {isLoadingMessages || isLoading ? (
         <section className="dashboard-empty-state" role="status" aria-live="polite">
           <span className="empty-line-mark" aria-hidden="true">—</span>
-          <h2>Đang phân tích hội thoại…</h2>
-          <p>Đang tổng hợp {messages.length.toLocaleString('vi-VN')} tin nhắn ngay trên thiết bị.</p>
+          <h2>{isLoadingMessages ? 'Đang tải tin nhắn…' : 'Đang phân tích hội thoại…'}</h2>
+          <p>
+            {isLoadingMessages
+              ? 'Đang đọc lịch sử hội thoại từ bộ nhớ cục bộ trên thiết bị.'
+              : `Đang tổng hợp ${messages.length.toLocaleString('vi-VN')} tin nhắn ngay trên thiết bị.`}
+          </p>
         </section>
       ) : stats.totalMessages ? (
         currentView === 'overview' ? (
@@ -238,6 +241,7 @@ export default function App() {
   const [selectedId, setSelectedId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [messagesConversationId, setMessagesConversationId] = useState(null);
+  const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const [messagesVersion, setMessagesVersion] = useState(0);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
@@ -270,6 +274,23 @@ export default function App() {
   const handleToggleTheme = () => {
     handleThemeChange(theme === 'dark' ? 'light' : 'dark');
   };
+
+  const handleOpenSettings = useCallback(() => {
+    setSettingsOpen(true);
+  }, []);
+
+  const handleGoHome = useCallback(() => {
+    setCurrentView('overview');
+    setSidebarOpen(false);
+    setViewerRequest(null);
+    setSettingsOpen(false);
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({
+        top: 0,
+        behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 'auto' : 'smooth',
+      });
+    }
+  }, []);
 
   const selectedConversation = useMemo(
     () => conversations.find((conversation) => conversation.id === selectedId) || null,
@@ -310,15 +331,22 @@ export default function App() {
     if (!selectedId) {
       setMessages([]);
       setMessagesConversationId(null);
+      setIsLoadingMessages(false);
       return () => { active = false; };
     }
+    setIsLoadingMessages(true);
+    setStorageError('');
     getMessages(selectedId).then((stored) => {
       if (active) {
         setMessages(stored);
         setMessagesConversationId(selectedId);
+        setIsLoadingMessages(false);
       }
     }).catch((error) => {
-      if (active) setStorageError(error?.message || 'Không thể đọc tin nhắn đã lưu.');
+      if (active) {
+        setStorageError(error?.message || 'Không thể đọc tin nhắn đã lưu.');
+        setIsLoadingMessages(false);
+      }
     });
     return () => { active = false; };
   }, [selectedId, messagesVersion]);
@@ -338,6 +366,7 @@ export default function App() {
 
   const handleImport = async (file) => {
     setImportError('');
+    setStorageError('');
     setImportSummary(null);
     setBusy(true);
     setPhase('reading');
@@ -354,6 +383,7 @@ export default function App() {
 
   const handleLoadSample = async () => {
     setImportError('');
+    setStorageError('');
     setImportSummary(null);
     setBusy(true);
     setPhase('saving');
@@ -369,6 +399,7 @@ export default function App() {
   };
 
   const handleDeleteConversation = async (conversationId) => {
+    setStorageError('');
     try {
       await deleteConversation(conversationId);
       const saved = await getConversations();
@@ -382,6 +413,7 @@ export default function App() {
   };
 
   const handleClearAllData = async () => {
+    setStorageError('');
     try {
       await clearAllData();
       setConversations([]);
@@ -400,6 +432,7 @@ export default function App() {
 
 
   const hasConversations = conversations.length > 0;
+  const messagesPending = isLoadingMessages || (Boolean(selectedId) && messagesConversationId !== selectedId);
   const selectedMessages = messagesConversationId === selectedId ? messages : [];
   const inputAction = hasConversations
     ? <UploadZone compact inputRef={inputRef} onFile={handleImport} busy={busy} />
@@ -413,7 +446,8 @@ export default function App() {
         showMenu={hasConversations}
         theme={theme}
         onToggleTheme={handleToggleTheme}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={handleOpenSettings}
+        onGoHome={hasConversations ? handleGoHome : undefined}
       />
       {hasConversations ? (
         <div className="workspace-layout">
@@ -451,6 +485,7 @@ export default function App() {
             <ConversationOverview
               conversation={selectedConversation}
               messages={selectedMessages}
+              isLoadingMessages={messagesPending}
               currentView={currentView}
               onChangeView={setCurrentView}
               onOpenSidebar={() => setSidebarOpen(true)}
@@ -490,7 +525,7 @@ export default function App() {
                 initialDate={viewerRequest.initialDate}
                 initialMessageId={viewerRequest.initialMessageId}
                 allowExternalMediaPreview={settings.allowExternalMediaPreview}
-                onOpenSettings={() => setSettingsOpen(true)}
+                onOpenSettings={handleOpenSettings}
                 focusTrapActive={!settingsOpen}
                 onClose={() => setViewerRequest(null)}
               />
@@ -499,7 +534,20 @@ export default function App() {
         </div>
       ) : (
         <>
-          <FirstLaunch inputRef={inputRef} onFile={handleImport} onLoadSample={handleLoadSample} busy={busy} summary={importSummary} error={importError || storageError} phase={phase} />
+          <FirstLaunch
+            inputRef={inputRef}
+            onFile={handleImport}
+            onLoadSample={handleLoadSample}
+            busy={busy}
+            summary={importSummary}
+            error={importError || storageError}
+            phase={phase}
+            onDismissFeedback={() => {
+              setImportSummary(null);
+              setImportError('');
+              setStorageError('');
+            }}
+          />
           <footer className="welcome-footer">
             <span>Hồi âm</span>
             <span>Instagram · Messenger</span>

@@ -76,7 +76,8 @@ export function searchTranscript(messages = [], query = '', options = {}) {
     try {
       const indices = wasmCore.search_transcript_indices(messages, query, options);
       return Array.from(indices).map((i) => messages[i]);
-    } catch {
+    } catch (err) {
+      console.warn('WASM searchTranscript failed, falling back to JS:', err);
       return searchTranscriptJs(messages, query, options);
     }
   }

@@ -1,73 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { FileText, Music, Video, ChevronDown } from 'lucide-react';
+import { FileText, Music, Video } from 'lucide-react';
 import { buildMemoriesCalendar } from '../../utils/mediaExtractor.js';
-import { getMedia } from '../../services/db.js';
+import { getMediaMany } from '../../services/db.js';
 import DayMediaModal from '../DayMediaModal.jsx';
 
 const DAY_HEADERS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
 
-function CalendarDayThumbnail({ media, conversationId }) {
-  const containerRef = useRef(null);
-  const [blobUrl, setBlobUrl] = useState('');
-  const [loaded, setLoaded] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    let url = '';
-
-    if (!media?.path) return undefined;
-
-    const loadBlob = async () => {
-      try {
-        const blob = await getMedia(conversationId, media.path);
-        if (cancelled || !blob) return;
-        url = URL.createObjectURL(blob);
-        setBlobUrl(url);
-        setLoaded(true);
-      } catch {
-        // Fallback to placeholder
-      }
-    };
-
-    let observer;
-    if (typeof IntersectionObserver === 'function' && containerRef.current) {
-      observer = new IntersectionObserver(
-        (entries) => {
-          if (entries.some((entry) => entry.isIntersecting)) {
-            loadBlob();
-            observer?.disconnect();
-          }
-        },
-        { rootMargin: '200px' },
-      );
-      observer.observe(containerRef.current);
-    } else {
-      loadBlob();
-    }
-
-    return () => {
-      cancelled = true;
-      observer?.disconnect();
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [conversationId, media?.path]);
-
+function CalendarDayThumbnail({ media, blobUrl }) {
   return (
-    <div className="cal-cell-thumb-wrapper" ref={containerRef}>
+    <div className="cal-cell-thumb-wrapper">
       {media.kind === 'image' && blobUrl ? (
         <img
           src={blobUrl}
           alt={media.name || 'Ảnh kỷ niệm'}
-          className={`cal-thumb-image${loaded ? ' is-loaded' : ''}`}
+          className="cal-thumb-image is-loaded"
           loading="lazy"
         />
       ) : media.kind === 'video' ? (
         <div className="cal-thumb-video-placeholder">
-          {blobUrl ? (
-            <video src={blobUrl} preload="metadata" muted playsInline />
-          ) : (
-            <Video size={16} aria-hidden="true" />
-          )}
+          <Video size={16} aria-hidden="true" />
         </div>
       ) : media.kind === 'audio' ? (
         <div className="cal-thumb-file-placeholder">
@@ -79,6 +30,140 @@ function CalendarDayThumbnail({ media, conversationId }) {
         </div>
       )}
     </div>
+  );
+}
+
+function MonthCalendarCard({ month, conversationId, onSelectDay }) {
+  const cardRef = useRef(null);
+  const [inView, setInView] = useState(false);
+  const [thumbUrls, setThumbUrls] = useState(() => new Map());
+
+  const imagePathsKey = useMemo(() => {
+    const paths = [];
+    for (const cell of month.days) {
+      if (cell.type === 'day' && cell.hasMatchingMedia && cell.primaryMedia?.kind === 'image' && cell.primaryMedia.path) {
+        paths.push(cell.primaryMedia.path);
+      }
+    }
+    return [...new Set(paths)].join('\u0000');
+  }, [month.days]);
+
+  useEffect(() => {
+    if (inView) return undefined;
+    if (typeof IntersectionObserver !== 'function' || !cardRef.current) {
+      setInView(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setInView(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '240px' },
+    );
+    observer.observe(cardRef.current);
+    return () => observer.disconnect();
+  }, [inView]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const createdUrls = [];
+
+    if (!inView || !conversationId || !imagePathsKey) {
+      setThumbUrls(new Map());
+      return () => { cancelled = true; };
+    }
+
+    const paths = imagePathsKey.split('\u0000');
+    (async () => {
+      try {
+        const blobs = await getMediaMany(conversationId, paths);
+        if (cancelled) return;
+        const nextUrls = new Map();
+        for (const [path, blob] of blobs) {
+          const url = URL.createObjectURL(blob);
+          createdUrls.push(url);
+          nextUrls.set(path, url);
+        }
+        setThumbUrls(nextUrls);
+      } catch {
+        if (!cancelled) setThumbUrls(new Map());
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      for (const url of createdUrls) {
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, [inView, conversationId, imagePathsKey]);
+
+  return (
+    <article
+      ref={cardRef}
+      id={`memories-month-${month.monthKey}`}
+      className="memories-month-card"
+    >
+      <div className="memories-month-header">
+        <h3 className="memories-month-title">{month.monthLabel}</h3>
+        <span className="memories-month-count">
+          {month.filteredMediaCount} tệp
+        </span>
+      </div>
+
+      {/* Hàng tiêu đề thứ trong tuần (T2..CN) */}
+      <div className="memories-day-names-grid" aria-hidden="true">
+        {DAY_HEADERS.map((header) => (
+          <span key={header} className="memories-day-header">{header}</span>
+        ))}
+      </div>
+
+      {/* Lưới 7 cột */}
+      <div className="memories-month-grid" role="group" aria-label={`Lịch ${month.monthLabel}`}>
+        {month.days.map((cell) => {
+          if (cell.type === 'empty') {
+            return <div key={cell.key} className="cal-cell is-empty-slot" aria-hidden="true" />;
+          }
+
+          const hasFiles = cell.hasMatchingMedia;
+          const count = cell.filteredMedia.length;
+          const isStreak = cell.isStreak && hasFiles;
+
+          return (
+            <button
+              key={cell.key}
+              type="button"
+              disabled={!hasFiles}
+              onClick={() => hasFiles && onSelectDay({ ...cell, mediaList: cell.filteredMedia })}
+              className={`cal-cell is-day-slot${hasFiles ? ' has-media' : ' is-empty-day'}${isStreak ? ' is-streak' : ''}`}
+              title={hasFiles ? `${cell.dateLabel}: ${count} tệp` : cell.dateLabel}
+              aria-label={hasFiles ? `${cell.dateLabel}, có ${count} tệp kỷ niệm` : `${cell.dateLabel}, không có tệp`}
+            >
+              <span className="cal-cell-day-num">{cell.dayNumber}</span>
+
+              {hasFiles && cell.primaryMedia && (
+                <>
+                  <CalendarDayThumbnail
+                    media={cell.primaryMedia}
+                    blobUrl={cell.primaryMedia.kind === 'image' ? thumbUrls.get(cell.primaryMedia.path) : ''}
+                  />
+                  {count > 1 && (
+                    <span className="cal-cell-badge">
+                      {count}
+                    </span>
+                  )}
+                </>
+              )}
+
+              {!hasFiles && <span className="cal-cell-empty-dot" aria-hidden="true" />}
+            </button>
+          );
+        })}
+      </div>
+    </article>
   );
 }
 
@@ -214,8 +299,11 @@ export default function MemoriesCalendarView({ messages = [], conversation, stre
               <div className="memories-month-select-wrapper">
                 <select
                   className="memories-select"
-                  onChange={(e) => handleMonthJump(e.target.value)}
-                  defaultValue=""
+                  value=""
+                  onChange={(e) => {
+                    handleMonthJump(e.target.value);
+                    e.target.value = '';
+                  }}
                   aria-label="Nhảy nhanh đến tháng"
                 >
                   <option value="" disabled>Đi tới tháng…</option>
@@ -235,68 +323,12 @@ export default function MemoriesCalendarView({ messages = [], conversation, stre
       {filteredMonths.length ? (
         <div className="memories-months-stream">
           {filteredMonths.map((month) => (
-            <article
+            <MonthCalendarCard
               key={month.monthKey}
-              id={`memories-month-${month.monthKey}`}
-              className="memories-month-card"
-            >
-              <div className="memories-month-header">
-                <h3 className="memories-month-title">{month.monthLabel}</h3>
-                <span className="memories-month-count">
-                  {month.filteredMediaCount} tệp
-                </span>
-              </div>
-
-              {/* Hàng tiêu đề thứ trong tuần (T2..CN) */}
-              <div className="memories-day-names-grid" aria-hidden="true">
-                {DAY_HEADERS.map((header) => (
-                  <span key={header} className="memories-day-header">{header}</span>
-                ))}
-              </div>
-
-              {/* Lưới 7 cột */}
-              <div className="memories-month-grid" role="grid" aria-label={`Lưới lịch ${month.monthLabel}`}>
-                {month.days.map((cell) => {
-                  if (cell.type === 'empty') {
-                    return <div key={cell.key} className="cal-cell is-empty-slot" aria-hidden="true" />;
-                  }
-
-                  const hasFiles = cell.hasMatchingMedia;
-                  const count = cell.filteredMedia.length;
-                  const isStreak = cell.isStreak && hasFiles;
-
-                  return (
-                    <button
-                      key={cell.key}
-                      type="button"
-                      disabled={!hasFiles}
-                      onClick={() => hasFiles && setSelectedDay({ ...cell, mediaList: cell.filteredMedia })}
-                      className={`cal-cell is-day-slot${hasFiles ? ' has-media' : ' is-empty-day'}${isStreak ? ' is-streak' : ''}`}
-                      title={hasFiles ? `${cell.dateLabel}: ${count} tệp` : cell.dateLabel}
-                      aria-label={hasFiles ? `${cell.dateLabel}, có ${count} tệp kỷ niệm` : `${cell.dateLabel}, không có tệp`}
-                    >
-                      <span className="cal-cell-day-num">{cell.dayNumber}</span>
-
-                      {hasFiles && cell.primaryMedia && (
-                        <>
-                          <CalendarDayThumbnail
-                            media={cell.primaryMedia}
-                            conversationId={conversation?.id}
-                          />
-                          {count > 1 && (
-                            <span className="cal-cell-badge">
-                              {count}
-                            </span>
-                          )}
-                        </>
-                      )}
-
-                      {!hasFiles && <span className="cal-cell-empty-dot" aria-hidden="true" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </article>
+              month={month}
+              conversationId={conversation?.id}
+              onSelectDay={setSelectedDay}
+            />
           ))}
         </div>
       ) : (
@@ -329,4 +361,3 @@ export default function MemoriesCalendarView({ messages = [], conversation, stre
     </section>
   );
 }
-

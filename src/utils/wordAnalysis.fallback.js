@@ -21,6 +21,7 @@ const STOPWORDS = new Set([
 ]);
 
 const WORD_PATTERN = /[\p{L}\p{M}\p{N}]+/gu;
+const EMOJI_PATTERN = emojiRegex();
 const TOP_LIMIT = 20;
 
 export function isSystemMessageTextJs(text) {
@@ -43,11 +44,11 @@ export function analyzeVocabularyJs(messages = []) {
     const content = typeof message?.content === 'string' ? message.content.trim() : '';
     if (isSystemMessageTextJs(content)) continue;
 
-    for (const emoji of content.match(emojiRegex()) || []) {
+    for (const emoji of content.match(EMOJI_PATTERN) || []) {
       emojiCounts.set(emoji, (emojiCounts.get(emoji) || 0) + 1);
     }
 
-    const withoutEmoji = content.replace(emojiRegex(), ' ');
+    const withoutEmoji = content.replace(EMOJI_PATTERN, ' ');
     for (const rawWord of withoutEmoji.match(WORD_PATTERN) || []) {
       const word = rawWord.normalize('NFC').toLocaleLowerCase('vi');
       if (!STOPWORDS.has(word)) wordCounts.set(word, (wordCounts.get(word) || 0) + 1);

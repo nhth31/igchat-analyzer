@@ -9,6 +9,7 @@ export default function Navbar({
   theme: controlledTheme,
   onToggleTheme,
   onOpenSettings,
+  onGoHome,
 }) {
   const [internalTheme, setInternalTheme] = useState(() => readCurrentTheme());
   const theme = controlledTheme || internalTheme;
@@ -35,7 +36,15 @@ export default function Navbar({
           <Menu size={19} aria-hidden="true" />
         </button>
       )}
-      <a className="brand" href="#home" aria-label="Hồi âm, trang chủ">
+      <a
+        className="brand"
+        href="#home"
+        aria-label="Hồi âm, trang chủ"
+        onClick={onGoHome ? (event) => {
+          event.preventDefault();
+          onGoHome();
+        } : undefined}
+      >
         <span className="brand-mark" aria-hidden="true">h</span>
         <span>hồi âm</span>
       </a>

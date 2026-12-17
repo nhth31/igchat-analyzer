@@ -95,6 +95,7 @@ export function transcriptWindow(totalCount, targetIndex, pageSize = 400) {
   const size = Math.max(1, Math.floor(Number(pageSize) || 400));
   if (total <= size) return { start: 0, end: total };
   const target = Math.max(0, Math.min(total - 1, Math.floor(Number(targetIndex) || 0)));
-  const start = Math.max(0, target - Math.floor(size / 2));
-  return { start, end: Math.min(total, start + size) };
+  const end = Math.min(total, Math.max(size, target + Math.ceil(size / 2)));
+  const start = Math.max(0, end - size);
+  return { start, end };
 }
