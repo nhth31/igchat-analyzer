@@ -1,7 +1,9 @@
 import JSZip from 'jszip';
 import { fixEncoding } from './encoding.js';
 
-const MESSAGE_PATH = /(?:^|\/)messages\/inbox\/(.+)\/(message_\d+\.json)$/i;
+const MESSAGE_CATEGORIES = '(?:inbox|message_requests|filtered_threads|archived_threads|e2ee_cutover)';
+const MESSAGE_PATH = new RegExp(`(?:^|/)messages/(${MESSAGE_CATEGORIES})/(.+)/(message_\\d+\\.json)$`, 'i');
+const ROOT_FOLDER_PATTERN = new RegExp(`^(.*?)(?:your_instagram_activity/)?messages/${MESSAGE_CATEGORIES}/[^/]+$`, 'i');
 const MEDIA_FIELDS = ['photos', 'videos', 'audio_files', 'files'];
 const MEDIA_CONCURRENCY = 6;
 export const DEFAULT_MEDIA_BATCH_SIZE = 8;
@@ -55,23 +57,31 @@ function baseName(path) {
   return idx >= 0 ? path.slice(idx + 1) : path;
 }
 
-function resolveMediaEntry(zip, filesByBasename, conversationPath, uri) {
+function resolveMediaEntry(zip, filesByBasename, conversationPaths, uri) {
   const normalizedUri = normalizePath(uri);
   if (!normalizedUri) return null;
 
-  const normalizedFolder = normalizePath(conversationPath);
-  const rootMatch = normalizedFolder.match(/^(.*?)(?:your_instagram_activity\/)?messages\/inbox\/[^/]+$/i);
-  const archiveRoot = rootMatch ? rootMatch[1].replace(/\/+$/, '') : '';
+  const folders = (Array.isArray(conversationPaths) ? conversationPaths : [conversationPaths])
+    .map((p) => normalizePath(p))
+    .filter(Boolean);
   const strippedUri = normalizedUri.replace(/^your_instagram_activity\//i, '');
 
-  const directPaths = [
-    normalizedUri,
-    `${normalizedFolder}/${normalizedUri}`,
-    ...(archiveRoot ? [`${archiveRoot}/${normalizedUri}`] : []),
-    ...(strippedUri !== normalizedUri
-      ? [strippedUri, ...(archiveRoot ? [`${archiveRoot}/${strippedUri}`] : [])]
-      : []),
-  ];
+  const archiveRoots = new Set();
+  const directPaths = [normalizedUri];
+  if (strippedUri !== normalizedUri) directPaths.push(strippedUri);
+
+  for (const normalizedFolder of folders) {
+    directPaths.push(`${normalizedFolder}/${normalizedUri}`);
+    const rootMatch = normalizedFolder.match(ROOT_FOLDER_PATTERN);
+    const archiveRoot = rootMatch ? rootMatch[1].replace(/\/+$/, '') : '';
+    if (archiveRoot && !archiveRoots.has(archiveRoot)) {
+      archiveRoots.add(archiveRoot);
+      directPaths.push(`${archiveRoot}/${normalizedUri}`);
+      if (strippedUri !== normalizedUri) {
+        directPaths.push(`${archiveRoot}/${strippedUri}`);
+      }
+    }
+  }
 
   for (const candidatePath of directPaths) {
     const direct = zip.files[candidatePath];
@@ -81,7 +91,7 @@ function resolveMediaEntry(zip, filesByBasename, conversationPath, uri) {
   const candidates = filesByBasename.get(baseName(normalizedUri));
   if (!candidates) return null;
 
-  const prefix = `${normalizedFolder}/`;
+  const prefixes = folders.map((folder) => `${folder}/`);
   const suffix = `/${normalizedUri}`;
   const isSharedActivityMedia = /(?:^|\/)messages\/(?:photos|stickers_used)\//i.test(normalizedUri);
   const sharedSuffix = `/${strippedUri}`;
@@ -89,14 +99,21 @@ function resolveMediaEntry(zip, filesByBasename, conversationPath, uri) {
   for (let i = 0; i < candidates.length; i++) {
     const entry = candidates[i];
     const entryName = normalizePath(entry.name);
+    let matchesArchiveRoot = false;
+    for (const archiveRoot of archiveRoots) {
+      if (
+        entryName === `${archiveRoot}/${normalizedUri}` ||
+        (strippedUri !== normalizedUri && entryName === `${archiveRoot}/${strippedUri}`)
+      ) {
+        matchesArchiveRoot = true;
+        break;
+      }
+    }
     if (
       entryName === normalizedUri ||
-      (archiveRoot && entryName === `${archiveRoot}/${normalizedUri}`) ||
-      (strippedUri !== normalizedUri && (
-        entryName === strippedUri ||
-        (archiveRoot && entryName === `${archiveRoot}/${strippedUri}`)
-      )) ||
-      (entryName.startsWith(prefix) && entryName.endsWith(suffix)) ||
+      matchesArchiveRoot ||
+      (strippedUri !== normalizedUri && entryName === strippedUri) ||
+      (entryName.endsWith(suffix) && prefixes.some((prefix) => entryName.startsWith(prefix))) ||
       (isSharedActivityMedia && (entryName.endsWith(suffix) || entryName.endsWith(sharedSuffix)))
     ) {
       return entry;
@@ -139,10 +156,35 @@ function indexArchive(zip) {
     if (entry.dir) continue;
     const match = entry.name.match(MESSAGE_PATH);
     if (match) {
+      const threadCategory = match[1].toLowerCase();
       const folderPath = entry.name.replace(/\/message_\d+\.json$/i, '');
       const folderName = folderPath.split('/').at(-1);
-      if (!filesByConversation.has(folderPath)) filesByConversation.set(folderPath, { folderName, entries: [] });
-      filesByConversation.get(folderPath).entries.push(entry);
+      // Merge inbox and e2ee_cutover threads sharing the same folderName into one conversation
+      const groupKey = threadCategory === 'inbox' || threadCategory === 'e2ee_cutover'
+        ? `inbox:${folderName}`
+        : `${threadCategory}:${folderPath}`;
+
+      let group = filesByConversation.get(groupKey);
+      if (!group) {
+        group = {
+          folderName,
+          threadCategory,
+          sourcePath: folderPath,
+          sourcePaths: [folderPath],
+          entries: [],
+        };
+        filesByConversation.set(groupKey, group);
+      } else {
+        if (!group.sourcePaths.includes(folderPath)) {
+          group.sourcePaths.push(folderPath);
+        }
+        // Prefer inbox category and sourcePath when merging with e2ee_cutover
+        if (threadCategory === 'inbox' && group.threadCategory !== 'inbox') {
+          group.threadCategory = 'inbox';
+          group.sourcePath = folderPath;
+        }
+      }
+      group.entries.push(entry);
     } else {
       const name = baseName(entry.name);
       let bucket = filesByBasename.get(name);
@@ -157,7 +199,7 @@ function indexArchive(zip) {
   return { filesByConversation, filesByBasename };
 }
 
-async function readConversation(group, sourcePath, errors) {
+async function readConversation(group, errors) {
   const orderedEntries = group.entries.sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true }));
   const conversation = {
     id: group.folderName,
@@ -165,7 +207,9 @@ async function readConversation(group, sourcePath, errors) {
     title: group.folderName,
     participants: [],
     messages: [],
-    sourcePath,
+    sourcePath: group.sourcePath,
+    sourcePaths: group.sourcePaths,
+    threadCategory: group.threadCategory || 'inbox',
     messageCount: 0,
     lastTimestamp: null,
     lastSyncedAt: null,
@@ -224,7 +268,12 @@ function collectMediaTasks(zip, filesByBasename, conversation, errors) {
     if (seen.has(key)) return;
     seen.add(key);
 
-    const entry = resolveMediaEntry(zip, filesByBasename, conversation.sourcePath, uri);
+    const entry = resolveMediaEntry(
+      zip,
+      filesByBasename,
+      conversation.sourcePaths || conversation.sourcePath,
+      uri,
+    );
     if (!entry) {
       addError(errors, uri, 'media', 'Tệp đính kèm không có trong ZIP.', conversation.id);
       return;
@@ -317,17 +366,19 @@ export async function* parseMetaZipStream(source, options = {}) {
   const { filesByConversation, filesByBasename } = indexArchive(zip);
 
   if (!filesByConversation.size) {
-    addError(errors, '', 'archive', 'Không tìm thấy tệp messages/inbox/*/message_*.json trong ZIP.');
+    addError(errors, '', 'archive', 'Không tìm thấy tệp hội thoại (messages/*/message_*.json) trong tệp ZIP.');
     return;
   }
 
-  const grouped = [...filesByConversation.entries()].sort(([left], [right]) => left.localeCompare(right));
+  const grouped = [...filesByConversation.values()].sort((left, right) =>
+    left.sourcePath.localeCompare(right.sourcePath),
+  );
 
-  for (const [sourcePath, group] of grouped) {
-    const conversation = await readConversation(group, sourcePath, errors);
+  for (const group of grouped) {
+    const conversation = await readConversation(group, errors);
     if (!conversation) continue;
 
-    yield { type: 'conversation', conversation };
+    yield { type: 'conversation', conversation, totalConversations: grouped.length };
 
     for await (const media of collectMediaBatches(zip, filesByBasename, conversation, errors, { batchSize, batchBytes })) {
       if (media.length) yield { type: 'media', conversationId: conversation.id, media };

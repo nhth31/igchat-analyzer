@@ -1383,6 +1383,145 @@ test('wordAnalysis consolidates fallback implementation and encoding avoids depr
   assert.doesNotMatch(encodingSource, /\bescape\s*\(/);
 });
 
+test('parseMetaZip reads message_requests, archived_threads, filtered_threads, and merges inbox with e2ee_cutover', async () => {
+  const { parseMetaZip } = await import('./src/utils/zipParser.js');
+
+  const archive = await makeArchive(async (zip) => {
+    zip.file('messages/inbox/duo_99/message_1.json', JSON.stringify({
+      title: 'Hội thoại chính',
+      participants: [{ name: 'An' }, { name: 'Bình' }],
+      messages: [
+        { sender_name: 'An', timestamp_ms: 2000, content: 'tin inbox', photos: [{ uri: 'photos/in.jpg' }] },
+      ],
+    }));
+    zip.file('messages/inbox/duo_99/photos/in.jpg', Uint8Array.from([1, 2]));
+
+    zip.file('messages/e2ee_cutover/duo_99/message_1.json', JSON.stringify({
+      title: 'duo_99',
+      participants: [{ name: 'An' }, { name: 'Bình' }],
+      messages: [
+        { sender_name: 'Bình', timestamp_ms: 1000, content: 'tin cutover', photos: [{ uri: 'photos/old.jpg' }] },
+      ],
+    }));
+    zip.file('messages/e2ee_cutover/duo_99/photos/old.jpg', Uint8Array.from([3, 4, 5]));
+
+    zip.file('messages/message_requests/req_1/message_1.json', JSON.stringify({
+      title: 'Người lạ',
+      participants: [{ name: 'Khách' }],
+      messages: [{ sender_name: 'Khách', timestamp_ms: 3000, content: 'chào bạn' }],
+    }));
+
+    zip.file('messages/archived_threads/arch_2/message_1.json', JSON.stringify({
+      title: 'Lưu trữ',
+      participants: [{ name: 'Cũ' }],
+      messages: [{ sender_name: 'Cũ', timestamp_ms: 4000, content: 'đã lưu trữ' }],
+    }));
+
+    zip.file('messages/filtered_threads/filt_3/message_1.json', JSON.stringify({
+      title: 'Bị lọc',
+      participants: [{ name: 'Lọc' }],
+      messages: [{ sender_name: 'Lọc', timestamp_ms: 5000, content: 'tin lọc' }],
+    }));
+  });
+
+  const result = await parseMetaZip(archive);
+  assert.equal(result.errors.length, 0);
+  assert.equal(result.conversations.length, 4);
+
+  const merged = result.conversations.find((c) => c.id === 'duo_99');
+  assert.equal(merged.threadCategory, 'inbox');
+  assert.equal(merged.title, 'Hội thoại chính');
+  assert.deepEqual(merged.messages.map((m) => m.content), ['tin cutover', 'tin inbox']);
+  assert.equal(result.media.filter((m) => m.conversationId === 'duo_99').length, 2);
+
+  assert.equal(result.conversations.find((c) => c.id === 'req_1')?.threadCategory, 'message_requests');
+  assert.equal(result.conversations.find((c) => c.id === 'arch_2')?.threadCategory, 'archived_threads');
+  assert.equal(result.conversations.find((c) => c.id === 'filt_3')?.threadCategory, 'filtered_threads');
+});
+
+test('packAnalyzeMessages encodes UTF-8 in a single pass with exact stats and vocabulary parity', async () => {
+  const { packAnalyzeMessages } = await import('./src/utils/wasmPack.js');
+  const { initWasm, wasmCore } = await import('./src/wasm/loader.js');
+  const { calculateConversationStatsJs } = await import('./src/utils/statsCalculator.js');
+  const { analyzeVocabularyJs, finalizeVocabulary } = await import('./src/utils/wordAnalysis.js');
+  await initWasm();
+
+  const normalMessages = [
+    message(8, 9, 'An', 'xin chào cà phê 😊'),
+    message(8, 10, 'Bình', 'cà phê ngon quá'),
+    message(8, 11, 'An', ''),
+  ];
+  const packedNormal = packAnalyzeMessages(normalMessages);
+  assert.equal(packedNormal.vocabulary, null, 'valid-timestamp messages share stats UTF-8 buffer with vocabulary');
+  assert.equal(packedNormal.transferables.length, 4);
+
+  const statsFromPacked = wasmCore.calculate_conversation_stats_packed(
+    packedNormal.stats.timestamps,
+    packedNormal.stats.senderIds,
+    packedNormal.stats.uniqueSenders,
+    packedNormal.stats.bytes,
+    packedNormal.stats.lens,
+    ['An', 'Bình'],
+    packedNormal.stats.tzOffsetMinutes,
+    packedNormal.stats.hasDst,
+  );
+  const vocabFromShared = finalizeVocabulary(
+    wasmCore.analyze_vocabulary_packed(packedNormal.stats.bytes, packedNormal.stats.lens),
+  );
+  assert.deepStrictEqual(statsFromPacked, calculateConversationStatsJs(normalMessages, ['An', 'Bình']));
+  assert.deepStrictEqual(vocabFromShared, analyzeVocabularyJs(normalMessages));
+
+  // Edge case: message with NaN timestamp still contributes to vocabulary via extra buffer
+  const mixedMessages = [
+    ...normalMessages,
+    { sender_name: 'An', content: 'đặc biệt không có giờ', timestamp_ms: Number.NaN },
+  ];
+  const packedMixed = packAnalyzeMessages(mixedMessages);
+  assert.ok(packedMixed.vocabulary !== null);
+  const vocabMixed = finalizeVocabulary(
+    wasmCore.analyze_vocabulary_packed(packedMixed.vocabulary.bytes, packedMixed.vocabulary.lens),
+  );
+  assert.deepStrictEqual(vocabMixed, analyzeVocabularyJs(mixedMessages));
+});
+
+test('timelineBuckets chooses automatic granularity and aggregates weekly and monthly buckets accurately', async () => {
+  const {
+    defaultTimelineGranularity,
+    aggregateTimelineBuckets,
+  } = await import('./src/utils/timelineBuckets.js');
+
+  assert.equal(defaultTimelineGranularity(30), 'daily');
+  assert.equal(defaultTimelineGranularity(365), 'weekly');
+  assert.equal(defaultTimelineGranularity(900), 'monthly');
+
+  const days = [
+    { key: '2026-01-05', date: '05/01/2026', shortDate: '05/01', daily: 0, cumulative: 0, A: 0, B: 0 }, // Mon W1
+    { key: '2026-01-06', date: '06/01/2026', shortDate: '06/01', daily: 5, cumulative: 5, A: 3, B: 2 }, // Tue W1
+    { key: '2026-01-12', date: '12/01/2026', shortDate: '12/01', daily: 4, cumulative: 9, A: 1, B: 3 }, // Mon W2
+    { key: '2026-02-02', date: '02/02/2026', shortDate: '02/02', daily: 7, cumulative: 16, A: 4, B: 3 }, // Feb
+  ];
+
+  const weekly = aggregateTimelineBuckets(days, ['A', 'B'], 'weekly');
+  assert.equal(weekly.length, 3);
+  assert.equal(weekly[0].daily, 5);
+  assert.equal(weekly[0].A, 3);
+  assert.equal(weekly[0].B, 2);
+  assert.equal(weekly[0].cumulative, 5);
+  assert.equal(weekly[0].firstActiveKey, '2026-01-06');
+
+  const monthly = aggregateTimelineBuckets(days, ['A', 'B'], 'monthly');
+  assert.equal(monthly.length, 2);
+  assert.equal(monthly[0].date, 'Tháng 1/2026');
+  assert.equal(monthly[0].daily, 9);
+  assert.equal(monthly[0].A, 4);
+  assert.equal(monthly[0].B, 5);
+  assert.equal(monthly[0].firstActiveKey, '2026-01-06');
+  assert.equal(monthly[1].date, 'Tháng 2/2026');
+  assert.equal(monthly[1].daily, 7);
+  assert.equal(monthly[1].cumulative, 16);
+  assert.equal(monthly[1].firstActiveKey, '2026-02-02');
+});
+
 
 
 

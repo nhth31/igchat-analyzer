@@ -1,4 +1,5 @@
-import { importConversations, openImportSession } from '../services/db.js';
+import { importConversations } from '../services/db.js';
+import { runImportStream } from './importStreamRunner.js';
 
 function defaultParseStream(source, options) {
   return (async function* streamArchive() {
@@ -7,12 +8,73 @@ function defaultParseStream(source, options) {
   })();
 }
 
+function importViaWorker(file, { onPhase, onProgress }) {
+  return new Promise((resolve, reject) => {
+    let worker;
+    try {
+      worker = new Worker(
+        new URL('../workers/zipImport.worker.js', import.meta.url),
+        { type: 'module' },
+      );
+    } catch (error) {
+      reject(Object.assign(new Error('WORKER_UNAVAILABLE'), { cause: error }));
+      return;
+    }
+
+    const requestId = 1;
+    let settled = false;
+
+    const cleanup = () => {
+      try {
+        worker.terminate();
+      } catch {
+        // Ignore terminate error
+      }
+    };
+
+    worker.addEventListener('message', (event) => {
+      const { id, type, phase, progress, summary, error } = event.data || {};
+      if (id !== requestId || settled) return;
+      if (type === 'PHASE') {
+        onPhase?.(phase);
+      } else if (type === 'PROGRESS') {
+        onProgress?.(progress);
+      } else if (type === 'SUCCESS') {
+        settled = true;
+        cleanup();
+        resolve(summary);
+      } else if (type === 'ERROR') {
+        settled = true;
+        cleanup();
+        reject(new Error(error || 'Có lỗi khi đọc hoặc lưu tệp ZIP.'));
+      }
+    });
+
+    worker.addEventListener('error', (event) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(Object.assign(new Error('WORKER_UNAVAILABLE'), { cause: event }));
+    });
+
+    try {
+      onPhase?.('reading');
+      worker.postMessage({ id: requestId, type: 'IMPORT_ZIP', payload: { file } });
+    } catch (error) {
+      settled = true;
+      cleanup();
+      reject(Object.assign(new Error('WORKER_UNAVAILABLE'), { cause: error }));
+    }
+  });
+}
+
 export async function importMetaZip(file, dependencies = {}) {
   if (!file || !/\.zip$/i.test(String(file.name || ''))) {
     throw new Error('Vui lòng chọn tệp ZIP được xuất từ Meta (.zip).');
   }
 
   const onPhase = dependencies.onPhase || (() => {});
+  const onProgress = dependencies.onProgress || (() => {});
 
   // Injected batch parser/persister: kept for callers (and tests) that want to
   // bypass the streaming pipeline with their own parse/persist implementation.
@@ -31,49 +93,29 @@ export async function importMetaZip(file, dependencies = {}) {
     return summary;
   }
 
-  const parseStream = dependencies.parseStream || defaultParseStream;
-  const openSession = dependencies.openSession || openImportSession;
-  const session = await openSession();
+  const canUseWorker = (
+    dependencies.useWorker !== false
+    && typeof dependencies.parseStream !== 'function'
+    && typeof dependencies.openSession !== 'function'
+    && typeof window !== 'undefined'
+    && typeof Worker !== 'undefined'
+  );
 
-  onPhase('reading');
-  const failedConversations = new Set();
-  let saving = false;
-
-  try {
-    for await (const event of parseStream(file, { errors: session.summary.errors })) {
-      if (event.type === 'conversation') {
-        if (!saving) {
-          saving = true;
-          onPhase('importing');
-        }
-        try {
-          await session.addMessages(event.conversation);
-        } catch (error) {
-          failedConversations.add(event.conversation.id);
-          session.recordFailure(event.conversation, error);
-        }
-      } else if (event.type === 'media') {
-        if (failedConversations.has(event.conversationId)) continue;
-        try {
-          await session.addMedia(event.conversationId, event.media);
-        } catch (error) {
-          failedConversations.add(event.conversationId);
-          session.recordFailure({ id: event.conversationId }, error);
-        }
-      } else if (event.type === 'conversation-done') {
-        if (failedConversations.has(event.conversation.id)) continue;
-        try {
-          await session.saveConversation(event.conversation);
-        } catch (error) {
-          failedConversations.add(event.conversation.id);
-          session.recordFailure(event.conversation, error);
-        }
+  if (canUseWorker) {
+    try {
+      return await importViaWorker(file, { onPhase, onProgress });
+    } catch (error) {
+      if (error?.message !== 'WORKER_UNAVAILABLE') {
+        throw error;
       }
+      console.warn('ZIP Import Worker unavailable, falling back to main thread:', error.cause);
     }
-  } finally {
-    session.close();
   }
 
-  onPhase('done');
-  return session.summary;
+  return runImportStream(file, {
+    ...dependencies,
+    parseStream: dependencies.parseStream || defaultParseStream,
+    onPhase,
+    onProgress,
+  });
 }

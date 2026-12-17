@@ -1207,6 +1207,19 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   color: var(--text-secondary);
 }
 
+.timeline-day-picker button.timeline-picker-more {
+  border-color: var(--border-soft);
+  background-color: var(--surface-card);
+  color: var(--accent-sage);
+  font-family: var(--font-sans);
+  font-weight: 600;
+}
+
+.timeline-day-picker button.timeline-picker-more:hover {
+  border-color: var(--accent-sage);
+  background-color: var(--surface-card-hover);
+}
+
 /* Error Boundary Fallback */
 .error-boundary-fallback {
   display: flex;

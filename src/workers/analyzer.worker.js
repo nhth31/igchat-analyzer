@@ -51,11 +51,10 @@ self.onmessage = async (e) => {
         Number(stats?.tzOffsetMinutes) || 0,
         Boolean(stats?.hasDst),
       );
+      const vocabBytes = vocabulary?.bytes || stats?.bytes || new Uint8Array(0);
+      const vocabLens = vocabulary?.lens || stats?.lens || new Uint32Array(0);
       const vocabularyResult = finalizeVocabulary(
-        wasmCore.analyze_vocabulary_packed(
-          vocabulary?.bytes || new Uint8Array(0),
-          vocabulary?.lens || new Uint32Array(0),
-        ),
+        wasmCore.analyze_vocabulary_packed(vocabBytes, vocabLens),
       );
       self.postMessage({ id, type: 'SUCCESS', result: { stats: statsResult, vocabulary: vocabularyResult } });
     } else if (type === 'SEARCH') {

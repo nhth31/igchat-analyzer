@@ -42,6 +42,7 @@ test('first launch explains local processing and offers a Meta ZIP input', async
       requestPersistentStorage: async () => false,
       importConversations: async () => ({}),
     },
+    './services/analyzerClient.js': { __esModule: true, releaseSearchSession: () => {} },
     './utils/importFlow.js': { __esModule: true, importMetaZip: async () => ({}) },
     './utils/sampleDataset.js': { __esModule: true, createSampleDataset: () => ({ conversations: [], media: [], errors: [] }) },
     './utils/settings.js': {
@@ -203,6 +204,25 @@ test('analyzer.worker processes ANALYZE_ALL and SEARCH payloads with WASM/JS par
     assert.deepEqual(posted[6].result.stats.messageRatio, expectedStats.messageRatio);
     assert.deepEqual(posted[6].result.vocabulary.topWords, expectedVocabulary.topWords);
     assert.deepEqual(posted[6].result.vocabulary.topEmojis, expectedVocabulary.topEmojis);
+
+    // Single-pass ANALYZE_PACKED reusing stats.bytes/lens for vocabulary (vocabulary: null)
+    const { packAnalyzeMessages } = await import('./src/utils/wasmPack.js');
+    const singlePass = packAnalyzeMessages(packedMsgs);
+    await globalThis.self.onmessage({
+      data: {
+        id: 8,
+        type: 'ANALYZE_PACKED',
+        payload: {
+          stats: singlePass.stats,
+          vocabulary: singlePass.vocabulary,
+          participants: ['A', 'B'],
+        },
+      },
+    });
+    assert.equal(posted[7].type, 'SUCCESS');
+    assert.deepEqual(posted[7].result.stats.messageRatio, expectedStats.messageRatio);
+    assert.deepEqual(posted[7].result.vocabulary.topWords, expectedVocabulary.topWords);
+    assert.deepEqual(posted[7].result.vocabulary.topEmojis, expectedVocabulary.topEmojis);
   } finally {
     if (prevSelf === undefined) delete globalThis.self;
     else globalThis.self = prevSelf;
@@ -240,6 +260,7 @@ test('MessageViewerModal renders share cards, inline URLs, and reactions cleanly
   });
   const mocks = {
     '../services/db.js': { __esModule: true, getMedia: async () => null },
+    '../services/analyzerClient.js': { __esModule: true, ensureSearchSession: async () => ({ sessionId: 1 }), querySearchSession: async () => ({ sessionId: 1, total: 0, indices: [] }) },
     '../wasm/loader.js': { __esModule: true, initWasm: async () => {}, isWasmReady: () => false },
     '../hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
     '../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false, useIsCoarsePointer: () => false },
@@ -522,4 +543,61 @@ test('MemoriesCalendarView uses role="group", resets month jump select, and avoi
   assert.doesNotMatch(markup, /<video/);
   assert.doesNotMatch(markup, /<audio/);
   assert.match(markup, /aria-label="Nhảy nhanh đến tháng"/);
+});
+
+test('TimelineCard defaults multi-year data to monthly buckets and offers granularity switching', async () => {
+  const source = await readFile(new URL('./src/components/cards/TimelineCard.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const Stub = ({ children }) => createElement('div', null, children);
+  const mocks = {
+    recharts: {
+      __esModule: true,
+      Area: Stub,
+      AreaChart: Stub,
+      Bar: Stub,
+      BarChart: Stub,
+      CartesianGrid: Stub,
+      ResponsiveContainer: Stub,
+      Tooltip: Stub,
+      XAxis: Stub,
+      YAxis: Stub,
+    },
+    '../../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false, useIsCoarsePointer: () => false },
+    '../../utils/timelineBuckets.js': await import('./src/utils/timelineBuckets.js'),
+  };
+  const localRequire = (id) => mocks[id] || nodeRequire(id);
+  new Function('require', 'module', 'exports', code)(localRequire, loaded, loaded.exports);
+  const TimelineCard = loaded.exports.default;
+
+  // 800 continuous days (> 730 -> auto monthly)
+  const startMs = Date.UTC(2024, 0, 1);
+  const longDays = Array.from({ length: 800 }, (_, i) => {
+    const dt = new Date(startMs + i * 86_400_000);
+    const y = dt.getUTCFullYear();
+    const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(dt.getUTCDate()).padStart(2, '0');
+    return {
+      key: `${y}-${m}-${d}`,
+      date: `${d}/${m}/${y}`,
+      shortDate: `${d}/${m}`,
+      daily: 2,
+      cumulative: (i + 1) * 2,
+      A: 1,
+      B: 1,
+    };
+  });
+
+  const markup = renderToStaticMarkup(createElement(TimelineCard, {
+    data: longDays,
+    participants: ['A', 'B'],
+    onSelectDate: () => {},
+  }));
+
+  assert.match(markup, /aria-label="Gộp mốc thời gian"/);
+  assert.match(markup, /aria-pressed="true">Tháng<\/button>/);
+  // 800 days spans ~27 months (far fewer than 800 daily buttons!)
+  const pickerButtons = markup.match(/class="timeline-day-picker"[\s\S]*?<\/div>/)?.[0]?.match(/<button /g) || [];
+  assert.ok(pickerButtons.length >= 26 && pickerButtons.length <= 28, `Expected ~27 monthly buttons, got ${pickerButtons.length}`);
 });

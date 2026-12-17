@@ -48,7 +48,7 @@ import {
   transcriptDayKey,
   transcriptWindow,
 } from '../utils/transcriptSearch.js';
-import { collectSearchWorkerPayload } from '../utils/wasmPack.js';
+import { ensureSearchSession, querySearchSession } from '../services/analyzerClient.js';
 
 const PAGE_SIZE = 400;
 const MAX_RENDERED_WINDOW = 1200;
@@ -560,10 +560,6 @@ export default function MessageViewerModal({
   const searchResultsRef = useRef(null);
   const scrollRafRef = useRef(null);
   const highlightTimerRef = useRef(null);
-  const searchWorkerRef = useRef(null);
-  const searchSessionCounterRef = useRef(0);
-  const searchInitReqRef = useRef(0);
-  const searchQueryReqRef = useRef(0);
 
   const sortedMessages = useMemo(() => {
     if (!Array.isArray(messages) || messages.length <= 1) return messages || [];
@@ -649,7 +645,7 @@ export default function MessageViewerModal({
   const [workerSearchResult, setWorkerSearchResult] = useState(null);
   const [workerQueryPending, setWorkerQueryPending] = useState(false);
 
-  // Worker-backed search index for massive chat transcripts (e.g. 200k messages)
+  // Shared worker-backed search index (cached per conversation across modal re-opens)
   useEffect(() => {
     if (!useWorkerSearch || sortedMessages.length === 0) {
       setWorkerSessionReady(null);
@@ -657,89 +653,26 @@ export default function MessageViewerModal({
       return undefined;
     }
 
-    if (!searchWorkerRef.current) {
-      try {
-        searchWorkerRef.current = new Worker(
-          new URL('../workers/analyzer.worker.js', import.meta.url),
-          { type: 'module' },
-        );
-      } catch (err) {
-        console.warn('Could not instantiate Search Worker, falling back to main thread:', err);
-        setWorkerSearchFailed(true);
-        return undefined;
-      }
-    }
-
-    const worker = searchWorkerRef.current;
-    const sessionId = ++searchSessionCounterRef.current;
-    const initReqId = ++searchInitReqRef.current;
     let cancelled = false;
-
-    const handleInitMessage = (e) => {
-      const { id, type, result, error } = e.data || {};
-      if (id !== initReqId || cancelled) return;
-      if (type === 'SUCCESS' && result?.sessionId === sessionId) {
-        setWorkerSessionReady({ sessionId, messages: sortedMessages });
-      } else {
-        console.warn('Worker search init failed, falling back:', error);
+    ensureSearchSession(sortedMessages)
+      .then((result) => {
+        if (cancelled) return;
+        if (result?.sessionId) {
+          setWorkerSessionReady({ sessionId: result.sessionId, messages: sortedMessages });
+        } else {
+          setWorkerSearchFailed(true);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.warn('Worker search init failed, falling back:', err);
         setWorkerSearchFailed(true);
-      }
-    };
-
-    const handleWorkerError = (err) => {
-      if (cancelled) return;
-      console.warn('Search Worker error, falling back:', err);
-      setWorkerSearchFailed(true);
-    };
-
-    worker.addEventListener('message', handleInitMessage);
-    worker.addEventListener('error', handleWorkerError);
-
-    try {
-      const payload = collectSearchWorkerPayload(sortedMessages);
-      worker.postMessage(
-        {
-          id: initReqId,
-          type: 'SEARCH_INIT',
-          payload: {
-            sessionId,
-            bytes: payload.bytes,
-            lens: payload.lens,
-            senderIds: payload.senderIds,
-            uniqueSenders: payload.uniqueSenders,
-            hasMedia: payload.hasMedia,
-          },
-        },
-        [payload.bytes.buffer, payload.lens.buffer, payload.senderIds.buffer, payload.hasMedia.buffer],
-      );
-    } catch (err) {
-      console.warn('Worker SEARCH_INIT postMessage failed, falling back:', err);
-      setWorkerSearchFailed(true);
-    }
+      });
 
     return () => {
       cancelled = true;
-      worker.removeEventListener('message', handleInitMessage);
-      worker.removeEventListener('error', handleWorkerError);
-      setWorkerSessionReady(null);
-      try {
-        worker.postMessage({ id: 0, type: 'SEARCH_FREE', payload: { sessionId } });
-      } catch {
-        // Ignore if worker already terminated
-      }
     };
   }, [sortedMessages, useWorkerSearch]);
-
-  useEffect(() => () => {
-    if (searchWorkerRef.current) {
-      try {
-        searchWorkerRef.current.terminate();
-      } catch {
-        // Ignore terminate error
-      }
-      searchWorkerRef.current = null;
-    }
-  }, []);
 
   useEffect(() => {
     if (!useWorkerSearch) return undefined;
@@ -748,59 +681,43 @@ export default function MessageViewerModal({
       setWorkerSearchResult(null);
       return undefined;
     }
-    if (!workerSessionReady || workerSessionReady.messages !== sortedMessages || !searchWorkerRef.current) {
+    if (!workerSessionReady || workerSessionReady.messages !== sortedMessages) {
       setWorkerQueryPending(true);
       return undefined;
     }
 
-    const worker = searchWorkerRef.current;
-    const reqId = ++searchQueryReqRef.current;
     const { sessionId } = workerSessionReady;
     let cancelled = false;
     setWorkerQueryPending(true);
 
-    const handleQueryMessage = (e) => {
-      const { id, type, result, error } = e.data || {};
-      if (id !== reqId || cancelled) return;
-      setWorkerQueryPending(false);
-      if (type === 'SUCCESS' && result?.sessionId === sessionId) {
-        const indices = result.indices || [];
-        const items = new Array(indices.length);
-        for (let i = 0; i < indices.length; i++) {
-          items[i] = sortedMessages[indices[i]];
+    querySearchSession(sessionId, debouncedQuery, searchOptions, MAX_SEARCH_RESULTS)
+      .then((result) => {
+        if (cancelled) return;
+        setWorkerQueryPending(false);
+        if (result?.sessionId === sessionId) {
+          const indices = result.indices || [];
+          const items = new Array(indices.length);
+          for (let i = 0; i < indices.length; i++) {
+            items[i] = sortedMessages[indices[i]];
+          }
+          setWorkerSearchResult({
+            messages: sortedMessages,
+            items,
+            total: Number(result.total) || 0,
+          });
+        } else {
+          setWorkerSearchFailed(true);
         }
-        setWorkerSearchResult({
-          messages: sortedMessages,
-          items,
-          total: Number(result.total) || 0,
-        });
-      } else {
-        console.warn('Worker search query failed, falling back:', error);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.warn('Worker search query failed, falling back:', err);
+        setWorkerQueryPending(false);
         setWorkerSearchFailed(true);
-      }
-    };
-
-    worker.addEventListener('message', handleQueryMessage);
-    try {
-      worker.postMessage({
-        id: reqId,
-        type: 'SEARCH_QUERY',
-        payload: {
-          sessionId,
-          query: debouncedQuery,
-          options: searchOptions,
-          limit: MAX_SEARCH_RESULTS,
-        },
       });
-    } catch (err) {
-      console.warn('Worker SEARCH_QUERY failed, falling back:', err);
-      setWorkerQueryPending(false);
-      setWorkerSearchFailed(true);
-    }
 
     return () => {
       cancelled = true;
-      worker.removeEventListener('message', handleQueryMessage);
     };
   }, [useWorkerSearch, workerSessionReady, sortedMessages, effectiveHasSearchIntent, debouncedQuery, searchOptions]);
 

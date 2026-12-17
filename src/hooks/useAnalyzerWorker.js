@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { calculateConversationStats } from '../utils/statsCalculator.js';
 import { analyzeVocabulary } from '../utils/wordAnalysis.js';
-import { packStatsMessages, packVocabularyContents } from '../utils/wasmPack.js';
+import { analyzeMessagesInWorker } from '../services/analyzerClient.js';
 
 export const WORKER_THRESHOLD = 3000;
 
@@ -45,7 +45,6 @@ export function useAnalyzerWorker(messages, participants) {
     return computeSync(messages, participants);
   });
 
-  const workerRef = useRef(null);
   const requestIdRef = useRef(0);
   const initialSyncRef = useRef({
     skipped: !shouldUseWorker(messages),
@@ -71,104 +70,28 @@ export function useAnalyzerWorker(messages, participants) {
     }
 
     initialSyncRef.current.skipped = false;
-
-    if (!workerRef.current) {
-      try {
-        workerRef.current = new Worker(
-          new URL('../workers/analyzer.worker.js', import.meta.url),
-          { type: 'module' },
-        );
-      } catch (err) {
-        console.warn('Could not instantiate Analyzer Worker, falling back to main thread:', err);
-      }
-    }
-
-    const worker = workerRef.current;
-    if (!worker) {
-      setData(computeSync(messages, participants));
-      return undefined;
-    }
-
+    let cancelled = false;
     setData((prev) => (prev.isLoading ? prev : { ...prev, isLoading: true }));
 
-    const handleMessage = (e) => {
-      const { id, type, result, error } = e.data || {};
-      if (id !== reqId) return;
-
-      if (type === 'SUCCESS' && result) {
+    analyzeMessagesInWorker(messages, participantNamesOf(participants))
+      .then((result) => {
+        if (cancelled || requestIdRef.current !== reqId) return;
         setData({
           stats: result.stats,
           vocabulary: result.vocabulary,
           isLoading: false,
         });
-      } else {
-        console.warn('Worker computation error, falling back:', error);
+      })
+      .catch((err) => {
+        if (cancelled || requestIdRef.current !== reqId) return;
+        console.warn('Analyzer Worker failed, falling back to main thread:', err);
         setData(computeSync(messages, participants));
-      }
-    };
-
-    const handleError = (err) => {
-      if (workerRef.current === worker) {
-        try {
-          worker.terminate();
-        } catch {
-          // Ignore terminate error
-        }
-        workerRef.current = null;
-      }
-      if (requestIdRef.current !== reqId) return;
-      console.warn('Analyzer Worker failed, falling back to main thread:', err);
-      setData(computeSync(messages, participants));
-    };
-
-    worker.addEventListener('message', handleMessage);
-    worker.addEventListener('error', handleError);
-    try {
-      // Pack on the main thread and transfer the typed arrays: the worker gets
-      // compact buffers instead of a structured clone of every message object.
-      const packedStats = packStatsMessages(messages);
-      const packedVocabulary = packVocabularyContents(messages);
-      worker.postMessage(
-        {
-          id: reqId,
-          type: 'ANALYZE_PACKED',
-          payload: {
-            stats: packedStats,
-            vocabulary: packedVocabulary,
-            participants: participantNamesOf(participants),
-          },
-        },
-        [
-          packedStats.timestamps.buffer,
-          packedStats.senderIds.buffer,
-          packedStats.bytes.buffer,
-          packedStats.lens.buffer,
-          packedVocabulary.bytes.buffer,
-          packedVocabulary.lens.buffer,
-        ],
-      );
-    } catch (err) {
-      console.warn('Worker postMessage failed, falling back to main thread:', err);
-      worker.removeEventListener('message', handleMessage);
-      worker.removeEventListener('error', handleError);
-      setData(computeSync(messages, participants));
-      return undefined;
-    }
+      });
 
     return () => {
-      worker.removeEventListener('message', handleMessage);
-      worker.removeEventListener('error', handleError);
+      cancelled = true;
     };
   }, [messages, participants]);
-
-  useEffect(() => {
-    return () => {
-      if (workerRef.current) {
-        workerRef.current.terminate();
-        workerRef.current = null;
-      }
-    };
-  }, []);
 
   return data;
 }

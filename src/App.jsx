@@ -11,6 +11,7 @@ import MessageViewerModal from './components/MessageViewerModal.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 import { getConversations, getMessages, deleteConversation, clearAllData, getStorageInfo, requestPersistentStorage, importConversations } from './services/db.js';
+import { releaseSearchSession } from './services/analyzerClient.js';
 import { importMetaZip } from './utils/importFlow.js';
 import { createSampleDataset } from './utils/sampleDataset.js';
 import { useAnalyzerWorker } from './hooks/useAnalyzerWorker.js';
@@ -28,7 +29,7 @@ const IMPORT_PHASES = {
   saving: ['Đang lưu hội thoại cục bộ', 'Không đóng trang trong khi dữ liệu đang được lưu.'],
 };
 
-function ImportFeedback({ summary, error, phase, onDismiss }) {
+function ImportFeedback({ summary, error, phase, progress, onDismiss }) {
   if (error) {
     return (
       <div className="import-feedback is-error" role="alert">
@@ -41,7 +42,19 @@ function ImportFeedback({ summary, error, phase, onDismiss }) {
     );
   }
   if (phase && phase !== 'done') {
-    const [title, note] = IMPORT_PHASES[phase] || IMPORT_PHASES.saving;
+    const [title, defaultNote] = IMPORT_PHASES[phase] || IMPORT_PHASES.saving;
+    let note = defaultNote;
+    if (progress && progress.totalConversations > 0) {
+      const doneCount = Math.min(progress.conversationsProcessed + 1, progress.totalConversations);
+      const parts = [`Hội thoại ${doneCount.toLocaleString('vi-VN')}/${progress.totalConversations.toLocaleString('vi-VN')}`];
+      if (progress.messagesImported > 0) {
+        parts.push(`${progress.messagesImported.toLocaleString('vi-VN')} tin nhắn mới`);
+      }
+      if (progress.currentTitle) {
+        parts.push(progress.currentTitle);
+      }
+      note = parts.join(' · ');
+    }
     return (
       <div className="import-feedback is-progress" role="status" aria-live="polite">
         <div className="import-feedback-head">
@@ -83,7 +96,7 @@ function ImportFeedback({ summary, error, phase, onDismiss }) {
   );
 }
 
-function FirstLaunch({ inputRef, onFile, onLoadSample, busy, summary, error, phase, onDismissFeedback }) {
+function FirstLaunch({ inputRef, onFile, onLoadSample, busy, summary, error, phase, progress, onDismissFeedback }) {
   return (
     <main id="home" className="welcome-main">
       <section className="welcome-copy" aria-labelledby="welcome-title">
@@ -95,7 +108,7 @@ function FirstLaunch({ inputRef, onFile, onLoadSample, busy, summary, error, pha
         </p>
         <UploadZone inputRef={inputRef} onFile={onFile} onLoadSample={onLoadSample} busy={busy} />
         <p className="file-hint">Instagram hoặc Messenger · Không cần giải nén</p>
-        <ImportFeedback summary={summary} error={error} phase={phase} onDismiss={onDismissFeedback} />
+        <ImportFeedback summary={summary} error={error} phase={phase} progress={progress} onDismiss={onDismissFeedback} />
       </section>
 
       <section className="archive-note" aria-label="Thông tin riêng tư">
@@ -246,6 +259,7 @@ export default function App() {
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState('');
+  const [importProgress, setImportProgress] = useState(null);
   const [importSummary, setImportSummary] = useState(null);
   const [importError, setImportError] = useState('');
   const [storageError, setStorageError] = useState('');
@@ -368,16 +382,21 @@ export default function App() {
     setImportError('');
     setStorageError('');
     setImportSummary(null);
+    setImportProgress(null);
     setBusy(true);
     setPhase('reading');
     try {
-      const result = await importMetaZip(file, { onPhase: setPhase });
+      const result = await importMetaZip(file, {
+        onPhase: setPhase,
+        onProgress: setImportProgress,
+      });
       await finalizeImport(result);
     } catch (error) {
       setImportError(error?.message || 'Có lỗi khi đọc hoặc lưu tệp ZIP. Dữ liệu đã lưu trước đó vẫn được giữ nguyên.');
     } finally {
       setBusy(false);
       setPhase('');
+      setImportProgress(null);
     }
   };
 
@@ -401,6 +420,7 @@ export default function App() {
   const handleDeleteConversation = async (conversationId) => {
     setStorageError('');
     try {
+      releaseSearchSession();
       await deleteConversation(conversationId);
       const saved = await getConversations();
       setConversations(saved);
@@ -415,6 +435,7 @@ export default function App() {
   const handleClearAllData = async () => {
     setStorageError('');
     try {
+      releaseSearchSession();
       await clearAllData();
       setConversations([]);
       setSelectedId(null);
@@ -457,6 +478,7 @@ export default function App() {
                 summary={importSummary}
                 error={importError}
                 phase={phase}
+                progress={importProgress}
                 onDismiss={() => {
                   setImportSummary(null);
                   setImportError('');
@@ -542,6 +564,7 @@ export default function App() {
             summary={importSummary}
             error={importError || storageError}
             phase={phase}
+            progress={importProgress}
             onDismissFeedback={() => {
               setImportSummary(null);
               setImportError('');
