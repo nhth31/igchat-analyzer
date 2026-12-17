@@ -56,37 +56,6 @@ export class TranscriptSearchEngine {
         return TranscriptSearchEngine.__wrap(ret[0]);
     }
     /**
-     * @param {Uint8Array | number[]} joined_bytes
-     * @param {Uint32Array | number[]} sender_ids_in
-     * @param {string[]} unique_senders
-     * @param {Uint8Array | number[]} has_media_in
-     * @returns {TranscriptSearchEngine}
-     */
-    static from_packed_joined(joined_bytes, sender_ids_in, unique_senders, has_media_in) {
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
-        try {
-            ptr0 = passArray8ToWasm0(joined_bytes, wasm.__wbindgen_malloc);
-            len0 = WASM_VECTOR_LEN;
-            ptr1 = passArray32ToWasm0(sender_ids_in, wasm.__wbindgen_malloc);
-            len1 = WASM_VECTOR_LEN;
-            ptr2 = passArrayJsValueToWasm0(unique_senders, wasm.__wbindgen_malloc);
-            len2 = WASM_VECTOR_LEN;
-            ptr3 = passArray8ToWasm0(has_media_in, wasm.__wbindgen_malloc);
-            len3 = WASM_VECTOR_LEN;
-        } catch (e) {
-            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
-            if (ptr2) { wasm.__externref_drop_slice(ptr2, len2); wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
-            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
-            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-            throw e;
-        }
-        const ret = wasm.transcriptsearchengine_from_packed_joined(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return TranscriptSearchEngine.__wrap(ret[0]);
-    }
-    /**
      * @returns {boolean}
      */
     has_raw() {
@@ -122,17 +91,6 @@ export class TranscriptSearchEngine {
             throw e;
         }
         const ret = wasm.transcriptsearchengine_populate_raw(this.__wbg_ptr, ptr0, len0, ptr1, len1);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
-    }
-    /**
-     * @param {Uint8Array | number[]} joined_bytes
-     */
-    populate_raw_joined(joined_bytes) {
-        const ptr0 = passArray8ToWasm0(joined_bytes, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.transcriptsearchengine_populate_raw_joined(this.__wbg_ptr, ptr0, len0);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -186,10 +144,13 @@ if (Symbol.dispose) TranscriptSearchEngine.prototype[Symbol.dispose] = Transcrip
 
 /**
  * @param {any} messages_val
+ * @param {string[] | null} [custom_stopwords]
  * @returns {any}
  */
-export function analyze_vocabulary(messages_val) {
-    const ret = wasm.analyze_vocabulary(messages_val);
+export function analyze_vocabulary(messages_val, custom_stopwords) {
+    var ptr0 = isLikeNone(custom_stopwords) ? 0 : passArrayJsValueToWasm0(custom_stopwords, wasm.__wbindgen_malloc);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.analyze_vocabulary(messages_val, ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -199,21 +160,25 @@ export function analyze_vocabulary(messages_val) {
 /**
  * @param {Uint8Array | number[]} contents_bytes
  * @param {Uint32Array | number[]} contents_lens
+ * @param {string[] | null} [custom_stopwords]
  * @returns {any}
  */
-export function analyze_vocabulary_packed(contents_bytes, contents_lens) {
-    let ptr0, len0, ptr1, len1;
+export function analyze_vocabulary_packed(contents_bytes, contents_lens, custom_stopwords) {
+    let ptr0, len0, ptr1, len1, ptr2, len2;
     try {
         ptr0 = passArray8ToWasm0(contents_bytes, wasm.__wbindgen_malloc);
         len0 = WASM_VECTOR_LEN;
         ptr1 = passArray32ToWasm0(contents_lens, wasm.__wbindgen_malloc);
         len1 = WASM_VECTOR_LEN;
+        ptr2 = isLikeNone(custom_stopwords) ? 0 : passArrayJsValueToWasm0(custom_stopwords, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
     } catch (e) {
+        if (ptr2) { wasm.__externref_drop_slice(ptr2, len2); wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
         if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.analyze_vocabulary_packed(ptr0, len0, ptr1, len1);
+    const ret = wasm.analyze_vocabulary_packed(ptr0, len0, ptr1, len1, ptr2, len2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -223,10 +188,13 @@ export function analyze_vocabulary_packed(contents_bytes, contents_lens) {
 /**
  * @param {any} messages_val
  * @param {any} participants_val
+ * @param {number | null} [initiator_reset_hour]
+ * @param {number | null} [max_response_hours]
+ * @param {boolean | null} [exclude_reactions]
  * @returns {any}
  */
-export function calculate_conversation_stats(messages_val, participants_val) {
-    const ret = wasm.calculate_conversation_stats(messages_val, participants_val);
+export function calculate_conversation_stats(messages_val, participants_val, initiator_reset_hour, max_response_hours, exclude_reactions) {
+    const ret = wasm.calculate_conversation_stats(messages_val, participants_val, isLikeNone(initiator_reset_hour) ? Number.MAX_SAFE_INTEGER : (initiator_reset_hour) >>> 0, isLikeNone(max_response_hours) ? Number.MAX_SAFE_INTEGER : (max_response_hours) >>> 0, isLikeNone(exclude_reactions) ? 0xFFFFFF : exclude_reactions ? 1 : 0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -242,11 +210,16 @@ export function calculate_conversation_stats(messages_val, participants_val) {
  * @param {string[]} participants
  * @param {number} tz_offset_minutes
  * @param {boolean} has_dst
+ * @param {number | null} [initiator_reset_hour]
+ * @param {number | null} [max_response_hours]
+ * @param {boolean | null} [exclude_reactions]
  * @returns {any}
  */
-export function calculate_conversation_stats_packed(timestamps, sender_ids, unique_senders, contents_bytes, contents_lens, participants, tz_offset_minutes, has_dst) {
+export function calculate_conversation_stats_packed(timestamps, sender_ids, unique_senders, contents_bytes, contents_lens, participants, tz_offset_minutes, has_dst, initiator_reset_hour, max_response_hours, exclude_reactions) {
     const val7 = +tz_offset_minutes;
     const val8 = +has_dst;
+    const val9 = +(isLikeNone(initiator_reset_hour) ? Number.MAX_SAFE_INTEGER : (initiator_reset_hour) >>> 0);
+    const val10 = +(isLikeNone(max_response_hours) ? Number.MAX_SAFE_INTEGER : (max_response_hours) >>> 0);
     let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5;
     try {
         ptr0 = passArrayF64ToWasm0(timestamps, wasm.__wbindgen_malloc);
@@ -270,7 +243,7 @@ export function calculate_conversation_stats_packed(timestamps, sender_ids, uniq
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
         throw e;
     }
-    const ret = wasm.calculate_conversation_stats_packed(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, val7, val8);
+    const ret = wasm.calculate_conversation_stats_packed(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, val7, val8, val9, val10, isLikeNone(exclude_reactions) ? 0xFFFFFF : exclude_reactions ? 1 : 0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -294,19 +267,6 @@ export function fix_encoding(input) {
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
-}
-
-/**
- * @param {string[]} inputs
- * @returns {string[]}
- */
-export function fix_encoding_batch(inputs) {
-    const ptr0 = passArrayJsValueToWasm0(inputs, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.fix_encoding_batch(ptr0, len0);
-    var v2 = getArrayJsValueFromWasm0(ret[0], ret[1]);
-    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-    return v2;
 }
 
 /**
@@ -658,17 +618,6 @@ function debugString(val) {
         // Per MDN: 'This list of values is exhaustive.'
         // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/typeof#description
     }
-}
-
-function getArrayJsValueFromWasm0(ptr, len) {
-    ptr = ptr >>> 0;
-    const mem = getDataViewMemory0();
-    const result = [];
-    for (let i = ptr; i < ptr + 4 * len; i += 4) {
-        result.push(wasm.__wbindgen_externrefs.get(mem.getUint32(i, true)));
-    }
-    wasm.__externref_drop_slice(ptr, len);
-    return result;
 }
 
 function getArrayU32FromWasm0(ptr, len) {

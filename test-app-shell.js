@@ -223,6 +223,39 @@ test('analyzer.worker processes ANALYZE_ALL and SEARCH payloads with WASM/JS par
     assert.deepEqual(posted[7].result.stats.messageRatio, expectedStats.messageRatio);
     assert.deepEqual(posted[7].result.vocabulary.topWords, expectedVocabulary.topWords);
     assert.deepEqual(posted[7].result.vocabulary.topEmojis, expectedVocabulary.topEmojis);
+    // Single-pass ANALYZE_PACKED with custom analysisOptions (include reactions + custom stopwords)
+    const reactionMsgs = [
+      ...packedMsgs,
+      { sender_name: 'B', content: 'Reacted ❤️ to your message', timestamp_ms: 1700000180000 },
+    ];
+    const customPack = packAnalyzeMessages(reactionMsgs);
+    const customAnalysisOptions = {
+      initiatorResetHour: 0,
+      maxResponseHours: 2,
+      excludeReactions: false,
+      customStopwords: ['xin', 'chào'],
+    };
+    await globalThis.self.onmessage({
+      data: {
+        id: 9,
+        type: 'ANALYZE_PACKED',
+        payload: {
+          stats: customPack.stats,
+          vocabulary: customPack.vocabulary,
+          participants: ['A', 'B'],
+          analysisOptions: customAnalysisOptions,
+        },
+      },
+    });
+    assert.equal(posted[8].type, 'SUCCESS');
+    assert.deepEqual(
+      posted[8].result.stats,
+      calculateConversationStats(reactionMsgs, ['A', 'B'], customAnalysisOptions),
+    );
+    assert.deepEqual(
+      posted[8].result.vocabulary,
+      analyzeVocabulary(reactionMsgs, customAnalysisOptions),
+    );
   } finally {
     if (prevSelf === undefined) delete globalThis.self;
     else globalThis.self = prevSelf;
@@ -248,9 +281,6 @@ test('the app shell loads no third-party fonts or stylesheets', async () => {
 });
 
 test('MessageViewerModal renders share cards, inline URLs, and reactions cleanly', async () => {
-  const source = await readFile(new URL('./src/components/MessageViewerModal.jsx', import.meta.url), 'utf8');
-  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
-  const loaded = { exports: {} };
   const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
   const Icon = () => createElement('svg', { 'aria-hidden': true });
   const mockedIcons = new Proxy({ __esModule: true }, {
@@ -258,24 +288,54 @@ test('MessageViewerModal renders share cards, inline URLs, and reactions cleanly
       return prop in target ? target[prop] : Icon;
     },
   });
-  const mocks = {
-    '../services/db.js': { __esModule: true, getMedia: async () => null },
-    '../services/analyzerClient.js': { __esModule: true, ensureSearchSession: async () => ({ sessionId: 1 }), querySearchSession: async () => ({ sessionId: 1, total: 0, indices: [] }) },
-    '../wasm/loader.js': { __esModule: true, initWasm: async () => {}, isWasmReady: () => false },
-    '../hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
-    '../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false, useIsCoarsePointer: () => false },
-    '../hooks/useSwipeDismiss.js': { __esModule: true, useSwipeDismiss: () => ({ handlers: {}, dragStyle: undefined, isDragging: false }) },
-    '../utils/mediaExtractor.js': await import('./src/utils/mediaExtractor.js'),
-    '../utils/statsCalculator.js': await import('./src/utils/statsCalculator.js'),
-    '../utils/wordAnalysis.js': await import('./src/utils/wordAnalysis.js'),
-    '../utils/messageDisplay.js': await import('./src/utils/messageDisplay.js'),
-    '../utils/transcriptSearch.js': await import('./src/utils/transcriptSearch.js'),
-    '../utils/wasmPack.js': await import('./src/utils/wasmPack.js'),
+  const sharedMocks = {
+    'services/db.js': { __esModule: true, getMedia: async () => null },
+    'services/analyzerClient.js': { __esModule: true, ensureSearchSession: async () => ({ sessionId: 1 }), querySearchSession: async () => ({ sessionId: 1, total: 0, indices: [] }) },
+    'wasm/loader.js': { __esModule: true, initWasm: async () => {}, isWasmReady: () => false },
+    'hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
+    'hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false, useIsCoarsePointer: () => false },
+    'hooks/useSwipeDismiss.js': { __esModule: true, useSwipeDismiss: () => ({ handlers: {}, dragStyle: undefined, isDragging: false }) },
+    'utils/mediaExtractor.js': await import('./src/utils/mediaExtractor.js'),
+    'utils/statsCalculator.js': await import('./src/utils/statsCalculator.js'),
+    'utils/wordAnalysis.js': await import('./src/utils/wordAnalysis.js'),
+    'utils/messageDisplay.js': await import('./src/utils/messageDisplay.js'),
+    'utils/transcriptSearch.js': await import('./src/utils/transcriptSearch.js'),
+    'utils/wasmPack.js': await import('./src/utils/wasmPack.js'),
+    'utils/settings.js': await import('./src/utils/settings.js'),
     'lucide-react': mockedIcons,
   };
-  const localRequire = (id) => mocks[id] || nodeRequire(id);
-  new Function('require', 'module', 'exports', code)(localRequire, loaded, loaded.exports);
-  const MessageViewerModal = loaded.exports.default;
+
+  const moduleCache = new Map();
+  const loadJsxModule = async (relPath) => {
+    const fileUrl = new URL(relPath, import.meta.url);
+    const cacheKey = fileUrl.href;
+    if (moduleCache.has(cacheKey)) return moduleCache.get(cacheKey);
+    const source = await readFile(fileUrl, 'utf8');
+    const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+    const loaded = { exports: {} };
+    const localRequire = (id) => {
+      if (id in sharedMocks) return sharedMocks[id];
+      if (id.startsWith('.')) {
+        const resolved = new URL(id, fileUrl);
+        if (moduleCache.has(resolved.href)) return moduleCache.get(resolved.href);
+        const srcPrefix = new URL('./src/', import.meta.url).href;
+        if (resolved.href.startsWith(srcPrefix)) {
+          const mockKey = resolved.href.slice(srcPrefix.length);
+          if (mockKey in sharedMocks) return sharedMocks[mockKey];
+        }
+      }
+      return nodeRequire(id);
+    };
+    new Function('require', 'module', 'exports', code)(localRequire, loaded, loaded.exports);
+    moduleCache.set(cacheKey, loaded.exports);
+    return loaded.exports;
+  };
+
+  await loadJsxModule('./src/components/viewer/LocalMedia.jsx');
+  await loadJsxModule('./src/components/viewer/MessageShareCard.jsx');
+  await loadJsxModule('./src/components/viewer/MessageReactions.jsx');
+  await loadJsxModule('./src/components/viewer/MessageRow.jsx');
+  const MessageViewerModal = (await loadJsxModule('./src/components/MessageViewerModal.jsx')).default;
 
   const markup = renderToStaticMarkup(createElement(MessageViewerModal, {
     conversation: { id: 'chat_1', title: 'Test Chat', participants: [{ name: 'Hiếu' }, { name: 'Phú' }] },
@@ -336,15 +396,41 @@ test('MessageViewerModal renders share cards, inline URLs, and reactions cleanly
           original_content_owner: 'giphy_user',
         },
       },
+      {
+        sender_name: 'Phú',
+        timestamp_ms: 1787499115000,
+        share: {
+          link: 'https://media.tenor.com/xyz/wave.gif',
+          original_content_owner: 'tenor_user',
+        },
+      },
+      {
+        sender_name: 'Hiếu',
+        timestamp_ms: 1787499125000,
+        share: {
+          link: 'https://i.imgur.com/cat.gif',
+        },
+      },
     ],
     allowExternalMediaPreview: true,
+    externalMediaPolicy: {
+      giphy: true,
+      tenor: false,
+      metaCdn: false,
+      allowOtherDomains: false,
+      customDomains: ['imgur.com'],
+    },
+    onOpenSettings: () => {},
     onClose: () => {},
   }));
   assert.match(enabledMarkup, /<img[^>]*src="https:\/\/media\.giphy\.com\/media\/abc\/giphy\.gif"/);
+  assert.match(enabledMarkup, /<img[^>]*src="https:\/\/i\.imgur\.com\/cat\.gif"/);
+  assert.doesNotMatch(enabledMarkup, /<img[^>]*media\.tenor\.com/);
+  assert.match(enabledMarkup, /media\.tenor\.com<\/code> chưa được cho phép xem trước/);
   assert.match(enabledMarkup, /referrerPolicy="no-referrer"/i);
 });
 
-test('SettingsModal renders independent size sliders for Sticker (GIF), Sticker, Image, and Video', async () => {
+test('SettingsModal renders tabbed sections for appearance, analysis, privacy, and storage', async () => {
   const source = await readFile(new URL('./src/components/SettingsModal.jsx', import.meta.url), 'utf8');
   const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
   const loaded = { exports: {} };
@@ -366,9 +452,22 @@ test('SettingsModal renders independent size sliders for Sticker (GIF), Sticker,
   new Function('require', 'module', 'exports', code)(localRequire, loaded, loaded.exports);
   const SettingsModal = loaded.exports.default;
 
-  const markup = renderToStaticMarkup(createElement(SettingsModal, {
+  const baseProps = {
     settings: {
-      allowExternalMediaPreview: false,
+      allowExternalMediaPreview: true,
+      externalMediaPolicy: {
+        giphy: true,
+        tenor: false,
+        metaCdn: false,
+        allowOtherDomains: false,
+        customDomains: ['imgur.com'],
+      },
+      analysis: {
+        initiatorResetHour: 5,
+        maxResponseHours: 12,
+        excludeReactions: false,
+        customStopwords: ['anh', 'em'],
+      },
       mediaSizes: { gif: 340, sticker: 48, image: 420, video: 500 },
     },
     onUpdateSettings: () => {},
@@ -378,14 +477,37 @@ test('SettingsModal renders independent size sliders for Sticker (GIF), Sticker,
     hasConversations: true,
     onClearAll: () => {},
     onClose: () => {},
-  }));
+  };
 
-  assert.match(markup, /id="setting-media-size-gif"[^>]*value="340"/);
-  assert.match(markup, /id="setting-media-size-sticker"[^>]*value="48"/);
-  assert.match(markup, /id="setting-media-size-image"[^>]*value="420"/);
-  assert.match(markup, /id="setting-media-size-video"[^>]*value="500"/);
-  assert.match(markup, /Sticker \(GIF\)/);
-  assert.match(markup, /Đặt lại mặc định/);
+  // Default tab (appearance): independent media sliders
+  const appearanceMarkup = renderToStaticMarkup(createElement(SettingsModal, baseProps));
+  assert.match(appearanceMarkup, /role="tablist"/);
+  assert.match(appearanceMarkup, /id="setting-media-size-gif"[^>]*value="340"/);
+  assert.match(appearanceMarkup, /id="setting-media-size-sticker"[^>]*value="48"/);
+  assert.match(appearanceMarkup, /id="setting-media-size-image"[^>]*value="420"/);
+  assert.match(appearanceMarkup, /id="setting-media-size-video"[^>]*value="500"/);
+  assert.match(appearanceMarkup, /Sticker \(GIF\)/);
+  assert.match(appearanceMarkup, /Đặt lại mặc định/);
+
+  // Analysis tab: reset hour, max response hours, reaction filter, stopwords editor
+  const analysisMarkup = renderToStaticMarkup(createElement(SettingsModal, { ...baseProps, initialTab: 'analysis' }));
+  assert.match(analysisMarkup, /id="setting-analysis-reset-hour"[^>]*value="5"/);
+  assert.match(analysisMarkup, /id="setting-analysis-max-response"[^>]*value="12"/);
+  assert.match(analysisMarkup, /id="setting-analysis-stopwords"[^>]*>anh, em<\/textarea>/);
+  assert.match(analysisMarkup, /Lọc tin nhắn phản ứng khỏi số liệu/);
+
+  // Privacy tab: master switch, presets, custom domain chip
+  const privacyMarkup = renderToStaticMarkup(createElement(SettingsModal, { ...baseProps, initialTab: 'privacy' }));
+  assert.match(privacyMarkup, /Chính sách theo tên miền/);
+  assert.match(privacyMarkup, /Giphy/);
+  assert.match(privacyMarkup, /Tenor/);
+  assert.match(privacyMarkup, /Meta CDN/);
+  assert.match(privacyMarkup, /imgur\.com/);
+
+  // Storage tab: storage usage and clear-all action
+  const storageMarkup = renderToStaticMarkup(createElement(SettingsModal, { ...baseProps, initialTab: 'storage' }));
+  assert.match(storageMarkup, /Dung lượng đang dùng/);
+  assert.match(storageMarkup, /Xóa toàn bộ dữ liệu/);
 });
 
 test('UploadZone renders secondary sample data button below primary ZIP button', async () => {

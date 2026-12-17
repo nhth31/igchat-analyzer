@@ -29,26 +29,27 @@ export function finalizeVocabulary(result) {
   };
 }
 
-export function analyzeVocabularyWasm(messages = []) {
-  if (!wasmCore.isReady) return analyzeVocabularyJs(messages);
+export function analyzeVocabularyWasm(messages = [], options = {}) {
+  if (!wasmCore.isReady) return analyzeVocabularyJs(messages, options);
+  const customStopwords = Array.isArray(options?.customStopwords) ? options.customStopwords : undefined;
   let res;
   if (typeof wasmCore.analyze_vocabulary_packed === 'function') {
     const { bytes, lens } = packVocabularyContents(messages);
-    res = wasmCore.analyze_vocabulary_packed(bytes, lens);
+    res = wasmCore.analyze_vocabulary_packed(bytes, lens, customStopwords);
   } else {
-    res = wasmCore.analyze_vocabulary(messages);
+    res = wasmCore.analyze_vocabulary(messages, customStopwords);
   }
   return finalizeVocabulary(res);
 }
 
-export function analyzeVocabulary(messages = []) {
+export function analyzeVocabulary(messages = [], options = {}) {
   if (wasmCore.isReady) {
     try {
-      return analyzeVocabularyWasm(messages);
+      return analyzeVocabularyWasm(messages, options);
     } catch (err) {
       console.warn('WASM analyzeVocabulary failed, falling back to JS:', err);
-      return analyzeVocabularyJs(messages);
+      return analyzeVocabularyJs(messages, options);
     }
   }
-  return analyzeVocabularyJs(messages);
+  return analyzeVocabularyJs(messages, options);
 }

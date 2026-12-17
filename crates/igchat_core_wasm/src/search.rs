@@ -341,57 +341,6 @@ impl TranscriptSearchEngine {
         })
     }
 
-    pub fn from_packed_joined(
-        joined_bytes: &[u8],
-        sender_ids_in: &[u32],
-        unique_senders: Vec<String>,
-        has_media_in: &[u8],
-    ) -> Result<TranscriptSearchEngine, JsValue> {
-        let total = sender_ids_in.len().min(has_media_in.len());
-
-        let unique_senders_lower_nfc: Vec<String> = unique_senders
-            .iter()
-            .map(|s| {
-                if s.is_ascii() {
-                    s.to_ascii_lowercase()
-                } else {
-                    s.nfc().collect::<String>().to_lowercase()
-                }
-            })
-            .collect();
-
-        let approx_bytes = joined_bytes.len().saturating_add(total.saturating_mul(16));
-        let mut lower_arena = ArenaHaystacks::with_capacity(total, approx_bytes);
-        let mut sender_ids = Vec::with_capacity(total);
-        let mut has_media = Vec::with_capacity(total);
-
-        let mut segments = joined_bytes.split(|&b| b == 0);
-        for i in 0..total {
-            let slice = segments.next().unwrap_or(&[]);
-            let content = std::str::from_utf8(slice).unwrap_or("");
-            let sid = sender_ids_in[i];
-            let sender_lower = unique_senders_lower_nfc
-                .get(sid as usize)
-                .map(String::as_str)
-                .unwrap_or("");
-
-            lower_arena
-                .push_lower(content, sender_lower)
-                .map_err(JsValue::from_str)?;
-            sender_ids.push(sid);
-            has_media.push(has_media_in[i]);
-        }
-
-        Ok(TranscriptSearchEngine {
-            lower_arena,
-            raw_arena: None,
-            sender_ids,
-            unique_senders,
-            has_media,
-            total_messages: total,
-        })
-    }
-
     pub fn has_raw(&self) -> bool {
         self.raw_arena.is_some()
     }
@@ -445,42 +394,6 @@ impl TranscriptSearchEngine {
                 .unwrap_or("");
             raw_arena
                 .push_raw("", sender_nfc)
-                .map_err(JsValue::from_str)?;
-        }
-        self.raw_arena = Some(raw_arena);
-        Ok(())
-    }
-
-    pub fn populate_raw_joined(&mut self, joined_bytes: &[u8]) -> Result<(), JsValue> {
-        if self.raw_arena.is_some() {
-            return Ok(());
-        }
-        let unique_senders_nfc: Vec<String> = self
-            .unique_senders
-            .iter()
-            .map(|s| {
-                if s.is_ascii() {
-                    s.clone()
-                } else {
-                    s.nfc().collect()
-                }
-            })
-            .collect();
-
-        let mut raw_arena = ArenaHaystacks::with_capacity(
-            self.total_messages,
-            joined_bytes.len().saturating_add(self.total_messages.saturating_mul(16)),
-        );
-        let mut segments = joined_bytes.split(|&b| b == 0);
-        for &sid in self.sender_ids.iter().take(self.total_messages) {
-            let slice = segments.next().unwrap_or(&[]);
-            let content = std::str::from_utf8(slice).unwrap_or("");
-            let sender_nfc = unique_senders_nfc
-                .get(sid as usize)
-                .map(String::as_str)
-                .unwrap_or("");
-            raw_arena
-                .push_raw(content, sender_nfc)
                 .map_err(JsValue::from_str)?;
         }
         self.raw_arena = Some(raw_arena);
@@ -756,13 +669,19 @@ mod tests {
     }
 
     #[test]
-    fn test_from_packed_joined_and_search_limited() {
-        let joined = b"Xin ch\xC3\xA0o\0Ch\xC3\xA0o b\xE1\xBA\xA1n\0Ch\xC3\xA0o ng\xC3\xA0y m\xE1\xBB\x9Bi";
+    fn test_from_packed_and_search_limited() {
+        let inputs = ["Xin chào", "Chào bạn", "Chào ngày mới"];
+        let mut bytes = Vec::new();
+        let mut lens = Vec::new();
+        for s in inputs {
+            bytes.extend_from_slice(s.as_bytes());
+            lens.push(s.len() as u32);
+        }
         let sids = [0, 1, 0];
         let senders = vec!["Hoàng".to_string(), "Linh".to_string()];
         let has_media = [0u8, 1u8, 0u8];
 
-        let mut engine = TranscriptSearchEngine::from_packed_joined(joined, &sids, senders, &has_media).unwrap();
+        let mut engine = TranscriptSearchEngine::from_packed(&bytes, &lens, &sids, senders, &has_media).unwrap();
         assert_eq!(engine.size(), 3);
         let opts = SearchOptions {
             match_mode: Some("contains".to_string()),
@@ -774,7 +693,7 @@ mod tests {
         assert_eq!(total, 3);
         assert_eq!(limited, vec![0, 1]);
 
-        engine.populate_raw_joined(joined).unwrap();
+        engine.populate_raw(&bytes, &lens).unwrap();
         let raw_opts = SearchOptions {
             match_mode: Some("contains".to_string()),
             case_sensitive: Some(true),

@@ -151,7 +151,11 @@ function runTransactionOnDb(db, storeNames, mode, schedule) {
       result = schedule(transaction);
     } catch (error) {
       failure = error;
-      try { transaction?.abort(); } catch {}
+      try {
+        transaction?.abort();
+      } catch {
+        // Transaction may already be inactive or aborted
+      }
       reject(error);
     }
   });

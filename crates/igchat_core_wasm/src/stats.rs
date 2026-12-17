@@ -151,14 +151,15 @@ fn get_ord_and_hour(
 }
 
 #[inline]
-fn get_3am_cycle_ord(
+fn get_initiator_cycle_ord(
     timestamp_ms: f64,
+    reset_hour: u32,
     default_offset_ms: f64,
     has_dst: bool,
     dst_cache: &mut FastHashMap<i64, f64>,
 ) -> i64 {
     get_ord_and_hour(
-        timestamp_ms - 3.0 * 3600.0 * 1000.0,
+        timestamp_ms - (reset_hour as f64) * 3600.0 * 1000.0,
         default_offset_ms,
         has_dst,
         dst_cache,
@@ -166,7 +167,33 @@ fn get_3am_cycle_ord(
     .0
 }
 
-const MAX_RESPONSE_MS: f64 = 8.0 * 3600.0 * 1000.0;
+#[derive(Clone, Copy, Debug)]
+pub struct StatsOptions {
+    pub initiator_reset_hour: u32,
+    pub max_response_hours: u32,
+    pub exclude_reactions: bool,
+}
+
+impl Default for StatsOptions {
+    fn default() -> Self {
+        Self {
+            initiator_reset_hour: 3,
+            max_response_hours: 8,
+            exclude_reactions: true,
+        }
+    }
+}
+
+impl StatsOptions {
+    #[inline]
+    pub fn normalized(self) -> Self {
+        Self {
+            initiator_reset_hour: self.initiator_reset_hour.min(23),
+            max_response_hours: self.max_response_hours.clamp(1, 168),
+            exclude_reactions: self.exclude_reactions,
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[allow(non_snake_case)]
@@ -250,6 +277,33 @@ pub fn calculate_conversation_stats_packed(
     tz_offset_minutes: i32,
     has_dst: bool,
 ) -> ConversationStatsResult {
+    calculate_conversation_stats_packed_with_options(
+        timestamps,
+        sender_ids,
+        unique_senders,
+        contents_bytes,
+        contents_lens,
+        participants,
+        tz_offset_minutes,
+        has_dst,
+        StatsOptions::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn calculate_conversation_stats_packed_with_options(
+    timestamps: &[f64],
+    sender_ids: &[u32],
+    unique_senders: &[String],
+    contents_bytes: &[u8],
+    contents_lens: &[u32],
+    participants: &[String],
+    tz_offset_minutes: i32,
+    has_dst: bool,
+    options: StatsOptions,
+) -> ConversationStatsResult {
+    let options = options.normalized();
+    let max_response_ms = (options.max_response_hours as f64) * 3600.0 * 1000.0;
     let msg_count = timestamps
         .len()
         .min(sender_ids.len())
@@ -336,7 +390,7 @@ pub fn calculate_conversation_stats_packed(
         if !timestamp.is_finite() {
             continue;
         }
-        if !content_str.is_empty() && is_reaction_message(Some(content_str)) {
+        if options.exclude_reactions && !content_str.is_empty() && is_reaction_message(Some(content_str)) {
             continue;
         }
 
@@ -381,7 +435,7 @@ pub fn calculate_conversation_stats_packed(
         if let Some((prev_sid, prev_time)) = previous_message {
             if sid != prev_sid {
                 let delta = timestamp - prev_time;
-                if (0.0..=MAX_RESPONSE_MS).contains(&delta) {
+                if (0.0..=max_response_ms).contains(&delta) {
                     response_total_ms += delta;
                     response_count += 1;
                     participant_response_times[sid].0 += delta;
@@ -391,7 +445,13 @@ pub fn calculate_conversation_stats_packed(
         }
         previous_message = Some((sid, timestamp));
 
-        let cycle_ord = get_3am_cycle_ord(timestamp, default_offset_ms, has_dst, &mut dst_cache);
+        let cycle_ord = get_initiator_cycle_ord(
+            timestamp,
+            options.initiator_reset_hour,
+            default_offset_ms,
+            has_dst,
+            &mut dst_cache,
+        );
         if visited_3am_cycles.insert(cycle_ord) {
             total_initiations += 1;
             initiator_counts[sid] += 1;
@@ -651,6 +711,14 @@ pub fn calculate_conversation_stats(
     messages: &[StatsMessageInput],
     participants: &[String],
 ) -> ConversationStatsResult {
+    calculate_conversation_stats_with_options(messages, participants, StatsOptions::default())
+}
+
+pub fn calculate_conversation_stats_with_options(
+    messages: &[StatsMessageInput],
+    participants: &[String],
+    options: StatsOptions,
+) -> ConversationStatsResult {
     let mut timestamps = Vec::with_capacity(messages.len());
     let mut sender_ids = Vec::with_capacity(messages.len());
     let mut unique_senders: Vec<String> = Vec::new();
@@ -686,7 +754,7 @@ pub fn calculate_conversation_stats(
         }
     }
 
-    calculate_conversation_stats_packed(
+    calculate_conversation_stats_packed_with_options(
         &timestamps,
         &sender_ids,
         &unique_senders,
@@ -695,6 +763,7 @@ pub fn calculate_conversation_stats(
         participants,
         0,
         false,
+        options,
     )
 }
 
@@ -788,5 +857,58 @@ mod tests {
         assert_eq!(res.totalMessages, 1);
         assert!(res.participantStats.contains_key("A"));
         assert!(!res.participantStats.contains_key("GhostReact"));
+    }
+
+    #[test]
+    fn test_packed_stats_custom_options() {
+        // UTC (tz_offset = 0):
+        // Msg 0: 01:00 UTC by A
+        // Msg 1: 04:00 UTC by B (3 hours later)
+        // Msg 2: 04:05 UTC by A (reaction notice)
+        let base = 20520.0 * 86_400_000.0;
+        let ts = [
+            base + 1.0 * 3_600_000.0,
+            base + 4.0 * 3_600_000.0,
+            base + 4.0 * 3_600_000.0 + 5.0 * 60_000.0,
+        ];
+        let sids = [0, 1, 0];
+        let senders = vec!["A".to_string(), "B".to_string()];
+        let c0 = "hi";
+        let c1 = "hello";
+        let c2 = "Reacted ❤️ to your message";
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(c0.as_bytes());
+        bytes.extend_from_slice(c1.as_bytes());
+        bytes.extend_from_slice(c2.as_bytes());
+        let lens = [c0.len() as u32, c1.len() as u32, c2.len() as u32];
+        let participants = vec!["A".to_string(), "B".to_string()];
+
+        // Default: reset=3am -> 01:00 and 04:00 are in DIFFERENT cycles (2 sessions); max_resp=8h -> 3h counts; reaction excluded
+        let default_res = calculate_conversation_stats_packed_with_options(
+            &ts, &sids, &senders, &bytes, &lens, &participants, 0, false, StatsOptions::default(),
+        );
+        assert_eq!(default_res.totalMessages, 2);
+        assert_eq!(default_res.initiatorStats.totalSessions, 2);
+        assert_eq!(default_res.avgResponseMinutes, Some(180.0));
+
+        // Custom: reset=0am -> 01:00 and 04:00 in SAME cycle (1 session); max_resp=2h -> 3h excluded (only 5m reaction reply counts); reactions included
+        let custom_res = calculate_conversation_stats_packed_with_options(
+            &ts,
+            &sids,
+            &senders,
+            &bytes,
+            &lens,
+            &participants,
+            0,
+            false,
+            StatsOptions {
+                initiator_reset_hour: 0,
+                max_response_hours: 2,
+                exclude_reactions: false,
+            },
+        );
+        assert_eq!(custom_res.totalMessages, 3);
+        assert_eq!(custom_res.initiatorStats.totalSessions, 1);
+        assert_eq!(custom_res.avgResponseMinutes, Some(5.0));
     }
 }

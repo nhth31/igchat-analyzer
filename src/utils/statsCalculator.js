@@ -15,11 +15,25 @@ export function isReactionMessage(message) {
   return isReactionMessageJs(message);
 }
 
-export function calculateConversationStatsWasm(messages = [], participants = []) {
-  if (!wasmCore.isReady) return calculateConversationStatsJs(messages, participants);
+function resolveStatsWasmArgs(options) {
+  if (!options || typeof options !== 'object') {
+    return { initiatorResetHour: undefined, maxResponseHours: undefined, excludeReactions: undefined };
+  }
+  const rawReset = Number(options.initiatorResetHour);
+  const rawMaxResp = Number(options.maxResponseHours);
+  return {
+    initiatorResetHour: Number.isFinite(rawReset) ? Math.min(23, Math.max(0, Math.round(rawReset))) : undefined,
+    maxResponseHours: Number.isFinite(rawMaxResp) ? Math.min(168, Math.max(1, Math.round(rawMaxResp))) : undefined,
+    excludeReactions: options.excludeReactions === undefined ? undefined : Boolean(options.excludeReactions),
+  };
+}
+
+export function calculateConversationStatsWasm(messages = [], participants = [], options = {}) {
+  if (!wasmCore.isReady) return calculateConversationStatsJs(messages, participants, options);
   const partNames = (Array.isArray(participants) ? participants : [])
     .map((p) => (typeof p === 'string' ? p : p?.name))
     .filter(Boolean);
+  const { initiatorResetHour, maxResponseHours, excludeReactions } = resolveStatsWasmArgs(options);
   if (typeof wasmCore.calculate_conversation_stats_packed === 'function') {
     const packed = packStatsMessages(messages);
     return wasmCore.calculate_conversation_stats_packed(
@@ -31,19 +45,28 @@ export function calculateConversationStatsWasm(messages = [], participants = [])
       partNames,
       packed.tzOffsetMinutes,
       packed.hasDst,
+      initiatorResetHour,
+      maxResponseHours,
+      excludeReactions,
     );
   }
-  return wasmCore.calculate_conversation_stats(messages, partNames);
+  return wasmCore.calculate_conversation_stats(
+    messages,
+    partNames,
+    initiatorResetHour,
+    maxResponseHours,
+    excludeReactions,
+  );
 }
 
-export function calculateConversationStats(messages = [], participants = []) {
+export function calculateConversationStats(messages = [], participants = [], options = {}) {
   if (wasmCore.isReady) {
     try {
-      return calculateConversationStatsWasm(messages, participants);
+      return calculateConversationStatsWasm(messages, participants, options);
     } catch (err) {
       console.warn('WASM calculateConversationStats failed, falling back to JS:', err);
-      return calculateConversationStatsJs(messages, participants);
+      return calculateConversationStatsJs(messages, participants, options);
     }
   }
-  return calculateConversationStatsJs(messages, participants);
+  return calculateConversationStatsJs(messages, participants, options);
 }

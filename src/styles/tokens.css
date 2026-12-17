@@ -1,0 +1,165 @@
+/* ==========================================================================
+   DESIGN TOKENS — "NOCTURNAL ARCHIVIST & LINEN JOURNAL"
+   Strictly banned: generic purple/blue neons, pure #000000, pure #FFFFFF.
+   Typefaces: Newsreader (Serif), Plus Jakarta Sans (Sans), JetBrains Mono (Mono).
+   ========================================================================== */
+
+:root, [data-theme="dark"] {
+  --font-serif: 'Newsreader', Garamond, Georgia, serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Surfaces & Canvas (Dark: Peat Charcoal & Slate) */
+  --canvas-base: #0c0f0e;
+  --surface-ground: #131816;
+  --surface-card: #18201d;
+  --surface-card-hover: #1f2824;
+  --surface-elevated: #24302b;
+  --surface-input: #141a17;
+
+  /* Borders */
+  --border-quiet: rgba(235, 245, 239, 0.08);
+  --border-soft: rgba(235, 245, 239, 0.15);
+  --border-focus: rgba(78, 143, 115, 0.5);
+
+  /* Typography Colors */
+  --text-primary: #edf2ee;
+  --text-secondary: #9aa8a1;
+  --text-tertiary: #63726a;
+
+  /* Accents */
+  --accent-seal: #d97746;
+  --accent-seal-subtle: rgba(217, 119, 70, 0.14);
+  --accent-sage: #4e8f73;
+  --accent-sage-subtle: rgba(78, 143, 115, 0.14);
+  --accent-olive: #8a9e70;
+  --accent-rose: #b56b76;
+
+  /* Shadows & Backdrops */
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.4), 0 12px 32px -12px rgba(0, 0, 0, 0.5);
+  --shadow-modal: 0 30px 100px rgba(0, 0, 0, 0.85);
+  --backdrop-modal: rgba(7, 10, 9, 0.75);
+
+  /* Transcript Bubbles */
+  --bubble-sender: #1e2823;
+  --bubble-sender-border: rgba(78, 143, 115, 0.28);
+  --bubble-receiver: #161c19;
+  --bubble-system: #141816;
+  --highlight-glow: rgba(217, 119, 70, 0.22);
+}
+
+[data-theme="light"] {
+  /* Surfaces & Canvas (Light: Unbleached Linen Paper) */
+  --canvas-base: #f6f3ec;
+  --surface-ground: #eeeae0;
+  --surface-card: #fbf9f4;
+  --surface-card-hover: #f3efe6;
+  --surface-elevated: #ffffff;
+  --surface-input: #f7f4ee;
+
+  /* Borders */
+  --border-quiet: #dfd9cb;
+  --border-soft: #c8c0af;
+  --border-focus: rgba(58, 112, 89, 0.5);
+
+  /* Typography Colors */
+  --text-primary: #1e2421;
+  --text-secondary: #55625b;
+  --text-tertiary: #88948d;
+
+  /* Accents */
+  --accent-seal: #bd5d2d;
+  --accent-seal-subtle: rgba(189, 93, 45, 0.1);
+  --accent-sage: #3a7059;
+  --accent-sage-subtle: rgba(58, 112, 89, 0.1);
+  --accent-olive: #6b7d56;
+  --accent-rose: #9e505c;
+
+  /* Shadows & Backdrops */
+  --shadow-card: 0 1px 3px rgba(30, 36, 33, 0.05), 0 12px 32px -12px rgba(30, 36, 33, 0.08);
+  --shadow-modal: 0 30px 100px rgba(20, 28, 24, 0.25);
+  --backdrop-modal: rgba(20, 28, 24, 0.5);
+
+  /* Transcript Bubbles */
+  --bubble-sender: #e7efe9;
+  --bubble-sender-border: rgba(58, 112, 89, 0.35);
+  --bubble-receiver: #ffffff;
+  --bubble-system: #f0ede6;
+  --highlight-glow: rgba(189, 93, 45, 0.18);
+}
+
+/* ==========================================================================
+   GLOBAL BASE & RESET
+   ========================================================================== */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  overflow-x: clip;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  background-color: var(--canvas-base);
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button, input, select {
+  font-family: inherit;
+}
+
+button, a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mobile-menu-button,
+.mobile-conversation-switch,
+.sidebar-close-button,
+.mobile-bottom-nav,
+.viewer-search-toggle-button,
+.sheet-drag-handle {
+  display: none;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-soft);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-tertiary);
+}
+
+/* Accessible Focus Ring */
+button:focus-visible, a:focus-visible, input:focus-visible {
+  outline: 2px solid var(--accent-seal);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

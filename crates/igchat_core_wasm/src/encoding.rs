@@ -116,10 +116,6 @@ pub fn fix_encoding(input: &str) -> String {
     fix_encoding_cow(input).into_owned()
 }
 
-pub fn fix_encoding_batch(inputs: Vec<String>) -> Vec<String> {
-    inputs.into_iter().map(|s| fix_encoding(&s)).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

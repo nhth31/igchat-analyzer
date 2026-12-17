@@ -3,10 +3,21 @@ function formatAverage(value, suffix) {
   return `${Number(value).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}${suffix}`;
 }
 
-export default function OverviewStats({ stats, participants = [], onSelectDate }) {
+export default function OverviewStats({ stats, participants = [], analysisSettings = null, onSelectDate }) {
   const participantNames = (participants.length ? participants : Object.keys(stats?.messageRatio || {}))
     .map((item) => typeof item === 'string' ? item : item?.name)
     .filter(Boolean);
+
+  const excludeReactions = analysisSettings?.excludeReactions === undefined
+    ? true
+    : Boolean(analysisSettings.excludeReactions);
+  const maxResponseHours = Number.isFinite(Number(analysisSettings?.maxResponseHours))
+    ? Number(analysisSettings.maxResponseHours)
+    : 8;
+  const initiatorResetHour = Number.isFinite(Number(analysisSettings?.initiatorResetHour))
+    ? Number(analysisSettings.initiatorResetHour)
+    : 3;
+  const resetHourLabel = `${String(initiatorResetHour).padStart(2, '0')}:00`;
 
   let streakNote = 'có tin nhắn liên tiếp';
   if (stats?.maxStreakRange) {
@@ -19,10 +30,14 @@ export default function OverviewStats({ stats, participants = [], onSelectDate }
 
   const responseNote = stats?.fastestResponder
     ? `⚡ ${stats.fastestResponder} trả lời nhanh hơn`
-    : 'khoảng 0s – 8 tiếng';
+    : `khoảng 0s – ${maxResponseHours} tiếng`;
 
   const metrics = [
-    { label: 'Tin nhắn', value: Number(stats?.totalMessages || 0).toLocaleString('vi-VN'), note: 'đã lọc phản ứng' },
+    {
+      label: 'Tin nhắn',
+      value: Number(stats?.totalMessages || 0).toLocaleString('vi-VN'),
+      note: excludeReactions ? 'đã lọc phản ứng' : 'bao gồm phản ứng',
+    },
     { label: 'Trung bình mỗi ngày', value: formatAverage(stats?.avgMessagesPerDay, ''), note: 'tin nhắn / ngày' },
     { label: 'Chuỗi ngày dài nhất', value: `${Number(stats?.maxStreak || 0)} ngày`, note: streakNote },
     { label: 'Thời gian phản hồi', value: formatAverage(stats?.avgResponseMinutes, ' phút'), note: responseNote },
@@ -49,7 +64,9 @@ export default function OverviewStats({ stats, participants = [], onSelectDate }
               <span className="peak-day-arrow" aria-hidden="true">↗</span>
             </button>
           )}
-          <span className="metric-footnote">Phản ứng không tính vào số liệu.</span>
+          <span className="metric-footnote">
+            {excludeReactions ? 'Phản ứng không tính vào số liệu.' : 'Đang tính cả tin nhắn phản ứng.'}
+          </span>
         </div>
       </div>
       <div className="overview-metrics">
@@ -95,7 +112,9 @@ export default function OverviewStats({ stats, participants = [], onSelectDate }
                     </span>
                   </div>
                   <div className="participant-card-stat">
-                    <span className="stat-label">Mở lời đầu ngày:</span>
+                    <span className="stat-label" title={`Tin nhắn đầu tiên sau mốc ${resetHourLabel}`}>
+                      Mở lời đầu ngày ({resetHourLabel}):
+                    </span>
                     <span className="stat-value-group">
                       <strong>{initiatorCount.toLocaleString('vi-VN')} lần</strong>
                       <span className="stat-sub">({Number(initiatorRatio).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%)</span>

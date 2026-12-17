@@ -70,7 +70,7 @@ function sendWorkerRequest(type, payload, transferables = []) {
   });
 }
 
-export function analyzeMessagesInWorker(messages, participants) {
+export function analyzeMessagesInWorker(messages, participants, analysisOptions = null) {
   const packed = packAnalyzeMessages(messages);
   return sendWorkerRequest(
     'ANALYZE_PACKED',
@@ -78,6 +78,7 @@ export function analyzeMessagesInWorker(messages, participants) {
       stats: packed.stats,
       vocabulary: packed.vocabulary,
       participants,
+      analysisOptions,
     },
     packed.transferables,
   );

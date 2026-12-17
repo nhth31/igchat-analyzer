@@ -48,20 +48,37 @@ function getHourBucket(hour) {
   return 'evening';
 }
 
-const MAX_RESPONSE_MS = 8 * 60 * 60 * 1000; // Tối đa 8 tiếng cho phản hồi
+function normalizeStatsOptions(options) {
+  const rawReset = Number(options?.initiatorResetHour);
+  const initiatorResetHour = Number.isFinite(rawReset)
+    ? Math.min(23, Math.max(0, Math.round(rawReset)))
+    : 3;
+  const rawMaxResp = Number(options?.maxResponseHours);
+  const maxResponseHours = Number.isFinite(rawMaxResp)
+    ? Math.min(168, Math.max(1, Math.round(rawMaxResp)))
+    : 8;
+  const excludeReactions = options?.excludeReactions === undefined
+    ? true
+    : Boolean(options.excludeReactions);
+  return { initiatorResetHour, maxResponseHours, excludeReactions };
+}
 
-function get3AmDayCycleKey(timestamp) {
-  // Trừ 3 tiếng để chu kỳ từ 03:00 sáng hôm nay đến 02:59 sáng hôm sau thành 1 ngày
-  const date = new Date(timestamp - 3 * 60 * 60 * 1000);
+function getInitiatorCycleKey(timestamp, resetHour) {
+  // Trừ resetHour tiếng để chu kỳ từ resetHour:00 hôm nay đến trước resetHour:00 hôm sau thành 1 ngày
+  const date = new Date(timestamp - resetHour * 60 * 60 * 1000);
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 }
 
-export function calculateConversationStats(messages = [], participants = []) {
+export function calculateConversationStats(messages = [], participants = [], options = {}) {
+  const { initiatorResetHour, maxResponseHours, excludeReactions } = normalizeStatsOptions(options);
+  const maxResponseMs = maxResponseHours * 60 * 60 * 1000;
   const validMessages = (Array.isArray(messages) ? messages : []).filter((message) =>
-    message && !isReactionMessage(message) && Number.isFinite(Number(message.timestamp_ms)),
+    message
+    && (!excludeReactions || !isReactionMessage(message))
+    && Number.isFinite(Number(message.timestamp_ms)),
   );
   const senderCounts = new Map();
   const participantNames = new Set(
@@ -114,10 +131,10 @@ export function calculateConversationStats(messages = [], participants = []) {
     day.daily += 1;
     day[sender] = (day[sender] || 0) + 1;
 
-    // Thời gian phản hồi: chỉ tính khi đổi người nhắn, trong khoảng 0s - 8 tiếng
+    // Thời gian phản hồi: chỉ tính khi đổi người nhắn, trong khoảng 0s - maxResponseHours tiếng
     if (previousMessage && sender !== previousMessage.sender) {
       const delta = timestamp - previousMessage.timestamp;
-      if (delta >= 0 && delta <= MAX_RESPONSE_MS) {
+      if (delta >= 0 && delta <= maxResponseMs) {
         responseTotalMs += delta;
         responseCount += 1;
         const current = participantResponseTimes.get(sender) || { totalMs: 0, count: 0 };
@@ -128,10 +145,10 @@ export function calculateConversationStats(messages = [], participants = []) {
     }
     previousMessage = { sender, timestamp };
 
-    // Người mở lời: tin nhắn đầu tiên sau 3:00 sáng
-    const cycle3AmKey = get3AmDayCycleKey(timestamp);
-    if (!visited3AmCycles.has(cycle3AmKey)) {
-      visited3AmCycles.add(cycle3AmKey);
+    // Người mở lời: tin nhắn đầu tiên sau mốc initiatorResetHour
+    const cycleKey = getInitiatorCycleKey(timestamp, initiatorResetHour);
+    if (!visited3AmCycles.has(cycleKey)) {
+      visited3AmCycles.add(cycleKey);
       totalInitiations += 1;
       initiatorCounts.set(sender, (initiatorCounts.get(sender) || 0) + 1);
     }

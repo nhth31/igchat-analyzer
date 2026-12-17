@@ -150,6 +150,29 @@ test('Dual-run Parity & Benchmark: All 4 Modules (JS vs Rust WASM)', async () =>
     'calculateConversationStats parity failed when reaction-only sender is present',
   );
 
+  // Custom analysis options parity (reset hour, max response hours, include reactions, custom stopwords)
+  const customAnalysisOptions = {
+    initiatorResetHour: 0,
+    maxResponseHours: 2,
+    excludeReactions: false,
+    customStopwords: ['chào', 'buổi'],
+  };
+  assert.deepStrictEqual(
+    calculateConversationStatsWasm(edgeMessages, edgeParticipants, customAnalysisOptions),
+    calculateConversationStatsJs(edgeMessages, edgeParticipants, customAnalysisOptions),
+    'calculateConversationStats parity failed with custom analysis options',
+  );
+  assert.deepStrictEqual(
+    analyzeVocabularyWasm(complexEmojiMsgs, customAnalysisOptions),
+    analyzeVocabularyJs(complexEmojiMsgs, customAnalysisOptions),
+    'analyzeVocabulary parity failed with custom stopwords',
+  );
+  assert.deepStrictEqual(
+    analyzeVocabularyWasm(complexEmojiMsgs, { customStopwords: [] }),
+    analyzeVocabularyJs(complexEmojiMsgs, { customStopwords: [] }),
+    'analyzeVocabulary parity failed with empty stopwords',
+  );
+
   // -------------------------------------------------------------------------
   // 4. transcriptSearch.js: searchTranscript & TranscriptSearchEngine.from_packed
   // -------------------------------------------------------------------------

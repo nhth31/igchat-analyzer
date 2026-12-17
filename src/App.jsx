@@ -122,7 +122,7 @@ function FirstLaunch({ inputRef, onFile, onLoadSample, busy, summary, error, pha
   );
 }
 
-function ConversationOverview({ conversation, messages, isLoadingMessages = false, currentView = 'overview', onChangeView, onOpenSidebar, onSelectDate, onSelectMessage, onOpenTranscript, onDelete }) {
+function ConversationOverview({ conversation, messages, analysisSettings, isLoadingMessages = false, currentView = 'overview', onChangeView, onOpenSidebar, onSelectDate, onSelectMessage, onOpenTranscript, onDelete }) {
   const participantList = conversation.participants || EMPTY_PARTICIPANTS;
   const participants = useMemo(
     () => participantList.map((item) => typeof item === 'string' ? item : item?.name).filter(Boolean),
@@ -133,7 +133,7 @@ function ConversationOverview({ conversation, messages, isLoadingMessages = fals
     : 'Chưa có mốc hoạt động';
 
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const { stats, vocabulary, isLoading } = useAnalyzerWorker(messages, participantList);
+  const { stats, vocabulary, isLoading } = useAnalyzerWorker(messages, participantList, analysisSettings);
 
   useEffect(() => {
     setConfirmDelete(false);
@@ -197,7 +197,12 @@ function ConversationOverview({ conversation, messages, isLoadingMessages = fals
       ) : stats.totalMessages ? (
         currentView === 'overview' ? (
           <div className="dashboard-content">
-            <OverviewStats stats={stats} participants={participants} onSelectDate={onSelectDate} />
+            <OverviewStats
+              stats={stats}
+              participants={participants}
+              analysisSettings={analysisSettings}
+              onSelectDate={onSelectDate}
+            />
             <Suspense fallback={<div className="chart-loading" role="status">Đang mở dòng thời gian…</div>}>
               <TimelineCard data={stats.timelineDaily} participants={participantNames} onSelectDate={onSelectDate} />
             </Suspense>
@@ -269,7 +274,8 @@ export default function App() {
   const [viewerRequest, setViewerRequest] = useState(null);
   const [settings, setSettings] = useState(() => loadAppSettings());
   const [theme, setTheme] = useState(() => readCurrentTheme());
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState(null);
+  const settingsOpen = settingsTab !== null;
 
   const handleUpdateSettings = (patch) => {
     setSettings((prev) => saveAppSettings({
@@ -278,6 +284,12 @@ export default function App() {
       mediaSizes: patch?.mediaSizes
         ? { ...prev.mediaSizes, ...patch.mediaSizes }
         : prev.mediaSizes,
+      analysis: patch?.analysis
+        ? { ...prev.analysis, ...patch.analysis }
+        : prev.analysis,
+      externalMediaPolicy: patch?.externalMediaPolicy
+        ? { ...prev.externalMediaPolicy, ...patch.externalMediaPolicy }
+        : prev.externalMediaPolicy,
     }));
   };
 
@@ -289,15 +301,15 @@ export default function App() {
     handleThemeChange(theme === 'dark' ? 'light' : 'dark');
   };
 
-  const handleOpenSettings = useCallback(() => {
-    setSettingsOpen(true);
+  const handleOpenSettings = useCallback((tab = 'appearance') => {
+    setSettingsTab(typeof tab === 'string' ? tab : 'appearance');
   }, []);
 
   const handleGoHome = useCallback(() => {
     setCurrentView('overview');
     setSidebarOpen(false);
     setViewerRequest(null);
-    setSettingsOpen(false);
+    setSettingsTab(null);
     if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
       window.scrollTo({
         top: 0,
@@ -507,6 +519,7 @@ export default function App() {
             <ConversationOverview
               conversation={selectedConversation}
               messages={selectedMessages}
+              analysisSettings={settings.analysis}
               isLoadingMessages={messagesPending}
               currentView={currentView}
               onChangeView={setCurrentView}
@@ -547,6 +560,7 @@ export default function App() {
                 initialDate={viewerRequest.initialDate}
                 initialMessageId={viewerRequest.initialMessageId}
                 allowExternalMediaPreview={settings.allowExternalMediaPreview}
+                externalMediaPolicy={settings.externalMediaPolicy}
                 onOpenSettings={handleOpenSettings}
                 focusTrapActive={!settingsOpen}
                 onClose={() => setViewerRequest(null)}
@@ -596,13 +610,14 @@ export default function App() {
       {settingsOpen && (
         <SettingsModal
           settings={settings}
+          initialTab={settingsTab}
           onUpdateSettings={handleUpdateSettings}
           theme={theme}
           onThemeChange={handleThemeChange}
           storageInfo={storageInfo}
           hasConversations={hasConversations}
           onClearAll={handleClearAllData}
-          onClose={() => setSettingsOpen(false)}
+          onClose={() => setSettingsTab(null)}
         />
       )}
     </div>

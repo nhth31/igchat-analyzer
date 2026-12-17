@@ -8,8 +8,42 @@ export const MEDIA_SIZE_LIMITS = Object.freeze({
   video: Object.freeze({ min: 200, max: 640, step: 20, default: 360 }),
 });
 
+export const ANALYSIS_LIMITS = Object.freeze({
+  initiatorResetHour: Object.freeze({ min: 0, max: 6, step: 1, default: 3 }),
+  maxResponseHours: Object.freeze({ min: 1, max: 24, step: 1, default: 8 }),
+});
+
+export const DEFAULT_STOPWORDS = Object.freeze([
+  'và', 'thì', 'là', 'mà', 'ở', 'của', 'cho', 'với', 'nè', 'nha', 'nhé', 'ơi', 'ạ',
+  'em', 'anh', 'mình', 'tôi', 'bạn', 'có', 'được', 'đã', 'đang', 'sẽ', 'này', 'đó',
+  'kia', 'rồi', 'nhưng', 'hay', 'thôi', 'đi', 'ừ', 'uh', 'ok', 'oke',
+]);
+
+export const DEFAULT_ANALYSIS_SETTINGS = Object.freeze({
+  initiatorResetHour: ANALYSIS_LIMITS.initiatorResetHour.default,
+  maxResponseHours: ANALYSIS_LIMITS.maxResponseHours.default,
+  excludeReactions: true,
+  customStopwords: null,
+});
+
+export const EXTERNAL_MEDIA_PRESETS = Object.freeze([
+  Object.freeze({ key: 'giphy', label: 'Giphy', domains: Object.freeze(['giphy.com']), hint: 'giphy.com, media.giphy.com' }),
+  Object.freeze({ key: 'tenor', label: 'Tenor', domains: Object.freeze(['tenor.com']), hint: 'tenor.com, media.tenor.com' }),
+  Object.freeze({ key: 'metaCdn', label: 'Meta CDN', domains: Object.freeze(['cdninstagram.com', 'fbcdn.net']), hint: 'cdninstagram.com, fbcdn.net' }),
+]);
+
+export const DEFAULT_EXTERNAL_MEDIA_POLICY = Object.freeze({
+  giphy: true,
+  tenor: true,
+  metaCdn: false,
+  allowOtherDomains: false,
+  customDomains: Object.freeze([]),
+});
+
 export const DEFAULT_SETTINGS = Object.freeze({
   allowExternalMediaPreview: false,
+  externalMediaPolicy: DEFAULT_EXTERNAL_MEDIA_POLICY,
+  analysis: DEFAULT_ANALYSIS_SETTINGS,
   mediaSizes: Object.freeze({
     gif: MEDIA_SIZE_LIMITS.gif.default,
     sticker: MEDIA_SIZE_LIMITS.sticker.default,
@@ -18,7 +52,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   }),
 });
 
-function clampMediaSize(value, limits) {
+const DOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+
+function clampInteger(value, limits) {
   const num = Number(value);
   if (!Number.isFinite(num)) return limits.default;
   return Math.round(Math.min(limits.max, Math.max(limits.min, num)));
@@ -26,16 +62,166 @@ function clampMediaSize(value, limits) {
 
 export function normalizeMediaSizes(raw) {
   return {
-    gif: clampMediaSize(raw?.gif, MEDIA_SIZE_LIMITS.gif),
-    sticker: clampMediaSize(raw?.sticker, MEDIA_SIZE_LIMITS.sticker),
-    image: clampMediaSize(raw?.image, MEDIA_SIZE_LIMITS.image),
-    video: clampMediaSize(raw?.video, MEDIA_SIZE_LIMITS.video),
+    gif: clampInteger(raw?.gif, MEDIA_SIZE_LIMITS.gif),
+    sticker: clampInteger(raw?.sticker, MEDIA_SIZE_LIMITS.sticker),
+    image: clampInteger(raw?.image, MEDIA_SIZE_LIMITS.image),
+    video: clampInteger(raw?.video, MEDIA_SIZE_LIMITS.video),
   };
+}
+
+export function normalizeStopwordToken(token) {
+  if (typeof token !== 'string') return '';
+  return token.trim().normalize('NFC').toLocaleLowerCase('vi');
+}
+
+export function parseStopwordsInput(rawText) {
+  if (typeof rawText !== 'string') return [];
+  const seen = new Set();
+  const output = [];
+  for (const part of rawText.split(/[,;\n\r]+/)) {
+    const word = normalizeStopwordToken(part);
+    if (!word || seen.has(word)) continue;
+    seen.add(word);
+    output.push(word);
+  }
+  return output;
+}
+
+export function areStopwordsEqual(left, right) {
+  const a = Array.isArray(left) ? left : DEFAULT_STOPWORDS;
+  const b = Array.isArray(right) ? right : DEFAULT_STOPWORDS;
+  if (a.length !== b.length) return false;
+  const setA = new Set(a);
+  if (setA.size !== b.length) return false;
+  for (const word of b) {
+    if (!setA.has(word)) return false;
+  }
+  return true;
+}
+
+export function normalizeStopwordsList(raw) {
+  if (raw == null) return null;
+  const items = Array.isArray(raw)
+    ? raw
+    : (typeof raw === 'string' ? parseStopwordsInput(raw) : null);
+  if (!items) return null;
+
+  const seen = new Set();
+  const normalized = [];
+  for (const item of items) {
+    const word = normalizeStopwordToken(item);
+    if (!word || seen.has(word)) continue;
+    seen.add(word);
+    normalized.push(word);
+  }
+  if (areStopwordsEqual(normalized, DEFAULT_STOPWORDS)) {
+    return null;
+  }
+  return normalized;
+}
+
+export function normalizeAnalysisSettings(raw) {
+  return {
+    initiatorResetHour: clampInteger(raw?.initiatorResetHour, ANALYSIS_LIMITS.initiatorResetHour),
+    maxResponseHours: clampInteger(raw?.maxResponseHours, ANALYSIS_LIMITS.maxResponseHours),
+    excludeReactions: raw?.excludeReactions === undefined ? true : Boolean(raw.excludeReactions),
+    customStopwords: normalizeStopwordsList(raw?.customStopwords),
+  };
+}
+
+export function getEffectiveStopwords(analysisSettings) {
+  const custom = analysisSettings?.customStopwords;
+  return Array.isArray(custom) ? custom : DEFAULT_STOPWORDS;
+}
+
+export function isDefaultAnalysisSettings(analysisSettings) {
+  const normalized = normalizeAnalysisSettings(analysisSettings);
+  return (
+    normalized.initiatorResetHour === DEFAULT_ANALYSIS_SETTINGS.initiatorResetHour
+    && normalized.maxResponseHours === DEFAULT_ANALYSIS_SETTINGS.maxResponseHours
+    && normalized.excludeReactions === DEFAULT_ANALYSIS_SETTINGS.excludeReactions
+    && normalized.customStopwords === null
+  );
+}
+
+export function normalizeDomainEntry(raw) {
+  if (typeof raw !== 'string') return '';
+  let candidate = raw.trim().toLowerCase();
+  if (!candidate) return '';
+  candidate = candidate.replace(/^https?:\/\//, '');
+  candidate = candidate.split(/[/?#]/)[0];
+  candidate = candidate.replace(/:\d+$/, '');
+  candidate = candidate.replace(/^\*\./, '').replace(/^www\./, '').replace(/\.+$/, '');
+  if (!candidate || !DOMAIN_PATTERN.test(candidate)) return '';
+  return candidate;
+}
+
+export function normalizeExternalMediaPolicy(raw) {
+  const seen = new Set();
+  const customDomains = [];
+  if (Array.isArray(raw?.customDomains)) {
+    for (const item of raw.customDomains) {
+      const domain = normalizeDomainEntry(item);
+      if (!domain || seen.has(domain)) continue;
+      seen.add(domain);
+      customDomains.push(domain);
+    }
+  }
+  return {
+    giphy: raw?.giphy === undefined ? DEFAULT_EXTERNAL_MEDIA_POLICY.giphy : Boolean(raw.giphy),
+    tenor: raw?.tenor === undefined ? DEFAULT_EXTERNAL_MEDIA_POLICY.tenor : Boolean(raw.tenor),
+    metaCdn: raw?.metaCdn === undefined ? DEFAULT_EXTERNAL_MEDIA_POLICY.metaCdn : Boolean(raw.metaCdn),
+    allowOtherDomains: raw?.allowOtherDomains === undefined
+      ? DEFAULT_EXTERNAL_MEDIA_POLICY.allowOtherDomains
+      : Boolean(raw.allowOtherDomains),
+    customDomains,
+  };
+}
+
+function matchesDomain(hostname, domain) {
+  return hostname === domain || hostname.endsWith(`.${domain}`);
+}
+
+export function evaluateExternalMediaUrl(rawUrl, settings) {
+  let hostname = '';
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { allowed: false, reason: 'invalid-url', domain: '' };
+    }
+    hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return { allowed: false, reason: 'invalid-url', domain: '' };
+  }
+
+  if (!settings?.allowExternalMediaPreview) {
+    return { allowed: false, reason: 'disabled', domain: hostname };
+  }
+
+  const policy = normalizeExternalMediaPolicy(settings?.externalMediaPolicy);
+  if (policy.customDomains.some((domain) => matchesDomain(hostname, domain))) {
+    return { allowed: true, reason: 'custom-domain', domain: hostname };
+  }
+
+  for (const preset of EXTERNAL_MEDIA_PRESETS) {
+    if (preset.domains.some((domain) => matchesDomain(hostname, domain))) {
+      return policy[preset.key]
+        ? { allowed: true, reason: `preset:${preset.key}`, domain: hostname }
+        : { allowed: false, reason: 'domain-blocked', domain: hostname };
+    }
+  }
+
+  if (policy.allowOtherDomains) {
+    return { allowed: true, reason: 'other-domains', domain: hostname };
+  }
+  return { allowed: false, reason: 'domain-blocked', domain: hostname };
 }
 
 function normalizeSettings(raw) {
   return {
     allowExternalMediaPreview: Boolean(raw?.allowExternalMediaPreview),
+    externalMediaPolicy: normalizeExternalMediaPolicy(raw?.externalMediaPolicy),
+    analysis: normalizeAnalysisSettings(raw?.analysis),
     mediaSizes: normalizeMediaSizes(raw?.mediaSizes),
   };
 }

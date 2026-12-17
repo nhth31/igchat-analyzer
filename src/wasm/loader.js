@@ -1,7 +1,6 @@
 import init, {
   initSync,
   fix_encoding,
-  fix_encoding_batch,
   is_system_message_text,
   analyze_vocabulary,
   analyze_vocabulary_packed,
@@ -59,7 +58,6 @@ export const wasmCore = {
     return ready;
   },
   fix_encoding,
-  fix_encoding_batch,
   is_system_message_text,
   analyze_vocabulary,
   analyze_vocabulary_packed,

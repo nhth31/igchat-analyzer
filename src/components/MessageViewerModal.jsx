@@ -1,42 +1,16 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  ChevronDown,
-  ChevronUp,
-  Download,
-  ExternalLink,
-  Eye,
-  FileText,
-  Film,
-  Globe,
-  Image as ImageIcon,
-  Link2,
-  MessageSquare,
-  Play,
   Search,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
-  Sticker,
   X,
 } from 'lucide-react';
-import { getMedia } from '../services/db.js';
 import { initWasm, isWasmReady } from '../wasm/loader.js';
 import { useModalFocus } from '../hooks/useModalFocus.js';
 import { useIsMobile } from '../hooks/useMobileViewport.js';
 import { useSwipeDismiss } from '../hooks/useSwipeDismiss.js';
-import { fileName, mediaKind } from '../utils/mediaExtractor.js';
-import { isReactionMessage } from '../utils/statsCalculator.js';
-import { isSystemMessageText } from '../utils/wordAnalysis.js';
-import {
-  buildSearchResultSnippet,
-  extractContentUrls,
-  extractShareMetadata,
-  groupReactions,
-  isAttachmentPlaceholderContent,
-  normalizeReactions,
-  tokenizeMessageContent,
-} from '../utils/messageDisplay.js';
 import {
   createSearchEngine,
   ensureSearchEngineRaw,
@@ -49,6 +23,7 @@ import {
   transcriptWindow,
 } from '../utils/transcriptSearch.js';
 import { ensureSearchSession, querySearchSession } from '../services/analyzerClient.js';
+import { MessageRow, SearchResult, messageDomId, safeIsoString } from './viewer/MessageRow.jsx';
 
 const PAGE_SIZE = 400;
 const MAX_RENDERED_WINDOW = 1200;
@@ -58,488 +33,6 @@ const INITIAL_SEARCH_RENDER = 60;
 const SEARCH_RENDER_STEP = 100;
 const WORKER_SEARCH_THRESHOLD = 3000;
 const SEARCH_DEBOUNCE_MS = 120;
-const SHARE_CAPTION_CLAMP_CHARS = 240;
-const SHARE_CAPTION_CLAMP_LINES = 4;
-const ATTACHMENT_FIELDS = [
-  ['photos', 'image'],
-  ['videos', 'video'],
-  ['audio_files', 'audio'],
-  ['files', 'file'],
-];
-
-function attachmentsFor(message) {
-  const output = [];
-  for (const [field, fallback] of ATTACHMENT_FIELDS) {
-    for (const item of Array.isArray(message?.[field]) ? message[field] : []) {
-      const path = typeof item === 'string' ? item : item?.uri;
-      if (!path) continue;
-      output.push({ path, kind: mediaKind(typeof item === 'object' ? item : {}, fallback) });
-    }
-  }
-  return output;
-}
-
-function useLocalMediaBlob(conversationId, path, containerRef) {
-  const [state, setState] = useState('idle');
-  const [url, setUrl] = useState('');
-  const [mediaType, setMediaType] = useState('');
-
-  useEffect(() => {
-    let cancelled = false;
-    let objectUrl = '';
-    let started = false;
-    setState('idle');
-    setUrl('');
-    setMediaType('');
-
-    if (!conversationId || !path) {
-      setState('missing');
-      return undefined;
-    }
-
-    const load = async () => {
-      if (started) return;
-      started = true;
-      setState('loading');
-      try {
-        const blob = await getMedia(conversationId, path);
-        if (cancelled) return;
-        if (!blob) {
-          setState('missing');
-          return;
-        }
-        objectUrl = URL.createObjectURL(blob);
-        setMediaType(blob.type || 'application/octet-stream');
-        setUrl(objectUrl);
-        setState('ready');
-      } catch {
-        if (!cancelled) setState('missing');
-      }
-    };
-
-    let observer;
-    if (typeof IntersectionObserver === 'function' && containerRef.current) {
-      observer = new IntersectionObserver((entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          load();
-          observer?.disconnect();
-        }
-      }, { rootMargin: '220px' });
-      observer.observe(containerRef.current);
-    } else {
-      load();
-    }
-
-    return () => {
-      cancelled = true;
-      observer?.disconnect();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [conversationId, path, containerRef]);
-
-  return { state, url, mediaType };
-}
-
-function LocalMedia({ conversationId, path, kind, onOpenImage }) {
-  const containerRef = useRef(null);
-  const { state, url, mediaType } = useLocalMediaBlob(conversationId, path, containerRef);
-
-  const name = fileName(path);
-  const normalizedPath = String(path || '').replaceAll('\\', '/');
-  const subtypeClass = kind === 'image'
-    ? (/(?:^|\/)stickers_used\//i.test(normalizedPath)
-      ? ' attachment-sticker'
-      : (/\.gif$/i.test(normalizedPath) ? ' attachment-gif' : ''))
-    : '';
-  const kindLabel = kind === 'image' ? 'ảnh' : kind === 'video' ? 'video' : kind === 'audio' ? 'âm thanh' : 'tệp';
-  return (
-    <div className={`message-attachment attachment-${kind}${subtypeClass}`} ref={containerRef}>
-      {state === 'ready' && kind === 'image' && (
-        <button type="button" className="attachment-image-button" onClick={() => onOpenImage({ url, name })} aria-label={`Mở ảnh ${name}`}>
-          <img src={url} alt={name} loading="lazy" />
-          <span><ImageIcon size={14} aria-hidden="true" /> Mở ảnh</span>
-        </button>
-      )}
-      {state === 'ready' && kind === 'video' && <video controls preload="metadata" playsInline aria-label={name}><source src={url} type={mediaType} />Trình duyệt không hỗ trợ phát video.</video>}
-      {state === 'ready' && kind === 'audio' && <audio controls preload="metadata" aria-label={name}><source src={url} type={mediaType} />Trình duyệt không hỗ trợ phát âm thanh.</audio>}
-      {state === 'ready' && kind === 'file' && <a className="attachment-file-link" href={url} download={name}><Download size={15} aria-hidden="true" /><span>{name}</span></a>}
-      {(state === 'idle' || state === 'loading') && <div className="attachment-placeholder"><FileText size={15} aria-hidden="true" /><span>Đang mở {kindLabel}…</span></div>}
-      {state === 'missing' && <div className="attachment-placeholder is-missing"><FileText size={15} aria-hidden="true" /><span>Không tìm thấy {kindLabel} “{name}” trong ZIP.</span></div>}
-    </div>
-  );
-}
-
-function MessageRichText({ text }) {
-  const tokens = tokenizeMessageContent(text);
-  if (!tokens.length) return text;
-  return tokens.map((token, idx) => (
-    token.type === 'link'
-      ? (
-        <a
-          key={`${idx}-${token.href}`}
-          className="transcript-inline-link"
-          href={token.href}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          {token.value}
-        </a>
-      )
-      : <Fragment key={idx}>{token.value}</Fragment>
-  ));
-}
-
-function ShareKindIcon({ kind }) {
-  if (kind === 'ig-reel' || kind === 'ig-video') return <Film size={13} aria-hidden="true" />;
-  if (kind === 'ig-post' || kind === 'gif' || kind === 'image-link') return <ImageIcon size={13} aria-hidden="true" />;
-  if (kind === 'ig-story' || kind === 'tiktok' || kind === 'youtube') return <Play size={13} aria-hidden="true" />;
-  if (kind === 'threads') return <MessageSquare size={13} aria-hidden="true" />;
-  if (kind === 'link') return <Globe size={13} aria-hidden="true" />;
-  return <Link2 size={13} aria-hidden="true" />;
-}
-
-function MessageShareCard({ shareInfo, onOpenImage, allowExternalMediaPreview = false, onOpenSettings }) {
-  const [expanded, setExpanded] = useState(false);
-  const [gifFailed, setGifFailed] = useState(false);
-
-  useEffect(() => {
-    setExpanded(false);
-    setGifFailed(false);
-  }, [shareInfo.link, shareInfo.text, allowExternalMediaPreview]);
-
-  const { link, owner, text, classified } = shareInfo;
-  const lineCount = text ? text.split('\n').length : 0;
-  const isLongCaption = text.length > SHARE_CAPTION_CLAMP_CHARS || lineCount > SHARE_CAPTION_CLAMP_LINES;
-  const previewText = !expanded && isLongCaption
-    ? `${text.split('\n').slice(0, SHARE_CAPTION_CLAMP_LINES).join('\n').slice(0, SHARE_CAPTION_CLAMP_CHARS).trimEnd()}…`
-    : text;
-
-  const showDirectGif = Boolean(allowExternalMediaPreview && classified.isDirectImage && link && !gifFailed);
-
-  return (
-    <div className={`message-share-card kind-${classified.kind}`}>
-      <div className="share-card-header">
-        <div className="share-card-identity">
-          <span className="share-card-badge">
-            <ShareKindIcon kind={classified.kind} />
-            <span>{classified.label}</span>
-          </span>
-          {owner && <span className="share-card-owner">@{owner}</span>}
-        </div>
-        {link && (
-          <a
-            className="share-card-open"
-            href={link}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={`Mở ${classified.label}${owner ? ` của @${owner}` : ''}`}
-          >
-            <span>Mở liên kết</span>
-            <ExternalLink size={12} aria-hidden="true" />
-          </a>
-        )}
-      </div>
-
-      {showDirectGif && (
-        <div className="share-card-media">
-          <button
-            type="button"
-            className="attachment-image-button share-card-gif-button"
-            onClick={() => onOpenImage({ url: link, name: owner ? `GIF · @${owner}` : 'GIF được chia sẻ', isExternal: true })}
-            aria-label="Phóng to ảnh GIF"
-          >
-            <img
-              src={link}
-              alt={owner ? `GIF từ @${owner}` : 'GIF được chia sẻ'}
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              onError={() => setGifFailed(true)}
-            />
-            <span><ImageIcon size={14} aria-hidden="true" /> Mở GIF</span>
-          </button>
-        </div>
-      )}
-
-      {classified.isDirectImage && link && !allowExternalMediaPreview && (
-        <div className="share-card-privacy-row">
-          <p className="share-card-note">Xem trước ảnh/GIF từ mạng ngoài đang tắt để bảo vệ quyền riêng tư.</p>
-          {onOpenSettings && (
-            <button type="button" className="share-card-settings-link" onClick={onOpenSettings}>
-              Mở Cài đặt
-            </button>
-          )}
-        </div>
-      )}
-
-      {allowExternalMediaPreview && classified.isDirectImage && gifFailed && (
-        <p className="share-card-note">Không tải được ảnh GIF xem trước (cần kết nối mạng hoặc liên kết đã hết hạn).</p>
-      )}
-
-      {text && (
-        <div className="share-card-caption-wrap">
-          <p className="share-card-caption"><MessageRichText text={previewText} /></p>
-          {isLongCaption && (
-            <button
-              type="button"
-              className="share-card-expand"
-              onClick={() => setExpanded((prev) => !prev)}
-            >
-              {expanded ? (
-                <><ChevronUp size={13} aria-hidden="true" /><span>Thu gọn</span></>
-              ) : (
-                <><ChevronDown size={13} aria-hidden="true" /><span>Xem thêm</span></>
-              )}
-            </button>
-          )}
-        </div>
-      )}
-
-      {link ? (
-        !showDirectGif && (
-          <a
-            className="share-card-url"
-            href={link}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={link}
-          >
-            {classified.displayUrl || link}
-          </a>
-        )
-      ) : (
-        <p className="share-card-note">Liên kết gốc không có trong bản xuất.</p>
-      )}
-    </div>
-  );
-}
-
-function ContentLinkCard({ item }) {
-  const { href, classified } = item;
-  return (
-    <a
-      className={`content-link-card kind-${classified.kind}`}
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={href}
-    >
-      <span className="content-link-badge">
-        <ShareKindIcon kind={classified.kind} />
-        <span>{classified.label}</span>
-      </span>
-      <span className="content-link-url">{classified.displayUrl || href}</span>
-      <ExternalLink size={12} className="content-link-arrow" aria-hidden="true" />
-    </a>
-  );
-}
-
-function formatReactionActors(entries) {
-  if (!entries.length) return '';
-  if (entries.length <= 2) return entries.map((e) => e.actor).join(', ');
-  return `${entries[0].actor}, ${entries[1].actor} +${entries.length - 2}`;
-}
-
-function formatReactionTooltip(entries, extraNote = '') {
-  const lines = entries.map((entry) => {
-    if (entry.timestampMs) {
-      return `${entry.actor} · ${formatTranscriptTime(entry.timestampMs)} ${formatTranscriptDate(entry.timestampMs)}`;
-    }
-    return entry.actor;
-  });
-  return extraNote ? `${lines.join('\n')}\n${extraNote}` : lines.join('\n');
-}
-
-function StickerReactionChip({ conversationId, group, onOpenImage }) {
-  const containerRef = useRef(null);
-  const { state, url } = useLocalMediaBlob(conversationId, group.uri, containerRef);
-  const actorsLabel = formatReactionActors(group.entries);
-  const baseTooltip = formatReactionTooltip(group.entries);
-
-  if (state === 'ready') {
-    return (
-      <button
-        type="button"
-        ref={containerRef}
-        className="reaction-chip is-sticker"
-        onClick={() => onOpenImage({ url, name: `Sticker phản hồi (${actorsLabel})`, detail: baseTooltip })}
-        title={baseTooltip}
-        aria-label={`Sticker cảm xúc từ ${actorsLabel}`}
-      >
-        <img className="reaction-sticker-thumb" src={url} alt={`Sticker từ ${actorsLabel}`} loading="lazy" />
-        {group.entries.length > 1 && <span className="reaction-count">{group.entries.length}</span>}
-        <span className="reaction-actors">{actorsLabel}</span>
-      </button>
-    );
-  }
-
-  const isMissing = state === 'missing';
-  const missingNote = isMissing ? 'Không tìm thấy ảnh sticker trong dữ liệu đã lưu — thử nhập lại file ZIP để tải ảnh sticker.' : '';
-
-  return (
-    <span
-      ref={containerRef}
-      className={`reaction-chip is-sticker${isMissing ? ' is-missing' : ' is-loading'}`}
-      title={formatReactionTooltip(group.entries, missingNote)}
-      aria-label={`Sticker cảm xúc từ ${actorsLabel}`}
-    >
-      <Sticker size={14} aria-hidden="true" />
-      <span className="reaction-sticker-label">Sticker</span>
-      {group.entries.length > 1 && <span className="reaction-count">{group.entries.length}</span>}
-      <span className="reaction-actors">{actorsLabel}</span>
-    </span>
-  );
-}
-
-function MessageReactions({ conversationId, reactions, onOpenImage, onInspectReaction }) {
-  if (!reactions.length) return null;
-  return (
-    <div className="message-reactions" aria-label="Cảm xúc">
-      {reactions.map((group) => {
-        if (group.type === 'sticker') {
-          return (
-            <StickerReactionChip
-              key={group.key}
-              conversationId={conversationId}
-              group={group}
-              onOpenImage={onOpenImage}
-            />
-          );
-        }
-        const actorsLabel = formatReactionActors(group.entries);
-        return (
-          <button
-            type="button"
-            key={group.key}
-            className="reaction-chip is-emoji"
-            title={formatReactionTooltip(group.entries)}
-            aria-label={`${group.emoji} từ ${actorsLabel} — chạm để xem chi tiết`}
-            onClick={() => onInspectReaction?.({ emoji: group.emoji, entries: group.entries })}
-          >
-            <span className="reaction-emoji" aria-hidden="true">{group.emoji}</span>
-            {group.entries.length > 1 && <span className="reaction-count">{group.entries.length}</span>}
-            <span className="reaction-actors">{actorsLabel}</span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function safeIsoString(timestamp) {
-  const ts = Number(timestamp);
-  if (!Number.isFinite(ts)) return '';
-  try {
-    const d = new Date(ts);
-    return Number.isFinite(d.getTime()) ? d.toISOString() : '';
-  } catch {
-    return '';
-  }
-}
-
-function messageDomId(message, index) {
-  return `transcript-message-${index}`;
-}
-
-const MessageRow = memo(function MessageRow({
-  message,
-  index,
-  conversationId,
-  previousDay,
-  highlighted,
-  participantIndex,
-  onOpenImage,
-  onInspectReaction,
-  allowExternalMediaPreview = false,
-  onOpenSettings,
-}) {
-  const timestamp = Number(message.timestamp_ms);
-  const day = transcriptDayKey(timestamp);
-  const attachments = attachmentsFor(message);
-  const shareInfo = extractShareMetadata(message);
-  const contentUrls = extractContentUrls(message.content, shareInfo?.link);
-  const reactions = groupReactions(normalizeReactions(message));
-  const isAttachmentNotice = Boolean((shareInfo || attachments.length) && isAttachmentPlaceholderContent(message.content));
-  const systemMessage = !shareInfo && !attachments.length && !reactions.length && isSystemMessageText(message.content);
-  const reactionNotice = isReactionMessage(message);
-
-  return (
-    <>
-      {day !== previousDay && <div className="transcript-day-divider"><span>{formatTranscriptDate(timestamp)}</span></div>}
-      <article
-        id={messageDomId(message, index)}
-        data-timestamp={timestamp}
-        tabIndex={-1}
-        className={`transcript-message sender-color-${participantIndex % 4}${systemMessage || reactionNotice ? ' is-system-message' : ''}${highlighted ? ' is-highlighted' : ''}`}
-        aria-label={`${message.sender_name || 'Người gửi không rõ'}, ${formatTranscriptTime(timestamp)}`}
-      >
-        <div className="transcript-message-meta">
-          <strong>{message.sender_name || 'Người gửi không rõ'}</strong>
-          <time dateTime={safeIsoString(timestamp)}>{formatTranscriptTime(timestamp)}</time>
-        </div>
-        {message.content && (
-          <p className={`transcript-message-content${isAttachmentNotice ? ' is-attachment-notice' : ''}`}>
-            <MessageRichText text={message.content} />
-          </p>
-        )}
-        {shareInfo && (
-          <MessageShareCard
-            shareInfo={shareInfo}
-            onOpenImage={onOpenImage}
-            allowExternalMediaPreview={allowExternalMediaPreview}
-            onOpenSettings={onOpenSettings}
-          />
-        )}
-        {!!contentUrls.length && (
-          <div className="content-link-cards">
-            {contentUrls.map((item) => (
-              <ContentLinkCard key={item.href} item={item} />
-            ))}
-          </div>
-        )}
-        {!!attachments.length && (
-          <div className="message-attachments">
-            {attachments.map((attachment, attachmentIndex) => (
-              <LocalMedia
-                key={`${attachment.path}-${attachmentIndex}`}
-                conversationId={conversationId}
-                path={attachment.path}
-                kind={attachment.kind}
-                onOpenImage={onOpenImage}
-              />
-            ))}
-          </div>
-        )}
-        {!message.content && !attachments.length && !shareInfo && (
-          <p className="transcript-message-content is-empty">
-            {reactions.length ? 'Nội dung gốc không có trong bản xuất.' : 'Nội dung không có trong bản xuất.'}
-          </p>
-        )}
-        <MessageReactions
-          conversationId={conversationId}
-          reactions={reactions}
-          onOpenImage={onOpenImage}
-          onInspectReaction={onInspectReaction}
-        />
-      </article>
-    </>
-  );
-});
-
-function SearchResult({ message, index, onJump, participantIndex }) {
-  const snippet = buildSearchResultSnippet(message);
-  const colorIndex = Number.isFinite(participantIndex) ? Math.abs(participantIndex) % 4 : 0;
-  return (
-    <article className={`search-result sender-color-${colorIndex}`}>
-      <div className="search-result-copy">
-        <div className="search-result-meta"><strong>{message.sender_name || 'Người gửi không rõ'}</strong><time>{formatTranscriptDate(message.timestamp_ms)} · {formatTranscriptTime(message.timestamp_ms)}</time></div>
-        <p>{snippet.length > 220 ? `${snippet.slice(0, 220)}…` : snippet}</p>
-      </div>
-      <button type="button" aria-label={`Xem vị trí tin nhắn ${index + 1} của ${message.sender_name || 'người gửi không rõ'}`} onClick={() => onJump(message)}>
-        <Eye size={17} aria-hidden="true" /><span>Xem vị trí</span>
-      </button>
-    </article>
-  );
-}
 
 export default function MessageViewerModal({
   conversation,
@@ -547,6 +40,7 @@ export default function MessageViewerModal({
   initialDate,
   initialMessageId,
   allowExternalMediaPreview = false,
+  externalMediaPolicy = null,
   onOpenSettings,
   focusTrapActive = true,
   onClose,
@@ -792,11 +286,13 @@ export default function MessageViewerModal({
     };
   }, [useWorkerSearch, sortedMessages, debouncedQuery, searchOptions, effectiveHasSearchIntent, searchEngineState]);
 
-  const results = !hasSearchIntent
-    ? []
-    : useWorkerSearch
-      ? (workerSearchResult?.messages === sortedMessages ? workerSearchResult.items : [])
-      : syncSearchOutcome.items;
+  const results = useMemo(() => {
+    if (!hasSearchIntent) return [];
+    if (useWorkerSearch) {
+      return workerSearchResult?.messages === sortedMessages ? workerSearchResult.items : [];
+    }
+    return syncSearchOutcome.items;
+  }, [hasSearchIntent, useWorkerSearch, workerSearchResult, sortedMessages, syncSearchOutcome.items]);
 
   const resultTotal = !hasSearchIntent
     ? 0
@@ -1041,7 +537,7 @@ export default function MessageViewerModal({
                 type="button"
                 aria-label="Mở cài đặt"
                 title="Cài đặt"
-                onClick={onOpenSettings}
+                onClick={() => onOpenSettings('appearance')}
               >
                 <Settings size={18} aria-hidden="true" />
               </button>
@@ -1281,6 +777,7 @@ export default function MessageViewerModal({
                   onOpenImage={setLightbox}
                   onInspectReaction={setActiveReactionDetail}
                   allowExternalMediaPreview={allowExternalMediaPreview}
+                  externalMediaPolicy={externalMediaPolicy}
                   onOpenSettings={onOpenSettings}
                 />
               );

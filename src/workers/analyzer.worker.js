@@ -31,16 +31,30 @@ self.onmessage = async (e) => {
     }
 
     if (type === 'ANALYZE_ALL') {
-      const { messages, participants } = payload || {};
-      const stats = calculateConversationStats(messages, participants);
-      const vocabulary = analyzeVocabulary(messages);
+      const { messages, participants, analysisOptions } = payload || {};
+      const stats = calculateConversationStats(messages, participants, analysisOptions);
+      const vocabulary = analyzeVocabulary(messages, analysisOptions);
       self.postMessage({ id, type: 'SUCCESS', result: { stats, vocabulary } });
     } else if (type === 'ANALYZE_PACKED') {
-      const { stats, vocabulary, participants } = payload || {};
+      const { stats, vocabulary, participants, analysisOptions } = payload || {};
       if (!wasmCore.isReady || typeof wasmCore.calculate_conversation_stats_packed !== 'function') {
         self.postMessage({ id, type: 'ERROR', error: 'Packed analyzer requires WASM' });
         return;
       }
+      const rawReset = Number(analysisOptions?.initiatorResetHour);
+      const rawMaxResp = Number(analysisOptions?.maxResponseHours);
+      const initiatorResetHour = Number.isFinite(rawReset)
+        ? Math.min(23, Math.max(0, Math.round(rawReset)))
+        : undefined;
+      const maxResponseHours = Number.isFinite(rawMaxResp)
+        ? Math.min(168, Math.max(1, Math.round(rawMaxResp)))
+        : undefined;
+      const excludeReactions = analysisOptions?.excludeReactions === undefined
+        ? undefined
+        : Boolean(analysisOptions.excludeReactions);
+      const customStopwords = Array.isArray(analysisOptions?.customStopwords)
+        ? analysisOptions.customStopwords
+        : undefined;
       const statsResult = wasmCore.calculate_conversation_stats_packed(
         stats?.timestamps || new Float64Array(0),
         stats?.senderIds || new Uint32Array(0),
@@ -50,11 +64,14 @@ self.onmessage = async (e) => {
         Array.isArray(participants) ? participants : [],
         Number(stats?.tzOffsetMinutes) || 0,
         Boolean(stats?.hasDst),
+        initiatorResetHour,
+        maxResponseHours,
+        excludeReactions,
       );
       const vocabBytes = vocabulary?.bytes || stats?.bytes || new Uint8Array(0);
       const vocabLens = vocabulary?.lens || stats?.lens || new Uint32Array(0);
       const vocabularyResult = finalizeVocabulary(
-        wasmCore.analyze_vocabulary_packed(vocabBytes, vocabLens),
+        wasmCore.analyze_vocabulary_packed(vocabBytes, vocabLens, customStopwords),
       );
       self.postMessage({ id, type: 'SUCCESS', result: { stats: statsResult, vocabulary: vocabularyResult } });
     } else if (type === 'SEARCH') {

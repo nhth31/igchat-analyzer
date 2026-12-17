@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::sync::OnceLock;
 use regex::{Regex, RegexSet};
 use serde::{Deserialize, Serialize};
@@ -101,10 +100,43 @@ fn sort_terms(counts: FastHashMap<String, u32>) -> Vec<TermCount> {
     list
 }
 
+enum StopwordFilter<'a> {
+    Default(&'static FastHashSet<&'static str>),
+    Custom(&'a FastHashSet<String>),
+}
+
+impl<'a> StopwordFilter<'a> {
+    #[inline]
+    fn contains(&self, word: &str) -> bool {
+        match self {
+            Self::Default(set) => set.contains(word),
+            Self::Custom(set) => set.contains(word),
+        }
+    }
+}
+
+fn build_custom_stopwords_set(words: &[String]) -> FastHashSet<String> {
+    let mut set = FastHashSet::default();
+    for raw in words {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let normalized: String = trimmed
+            .nfc()
+            .flat_map(|ch| ch.to_lowercase())
+            .collect();
+        if !normalized.is_empty() {
+            set.insert(normalized);
+        }
+    }
+    set
+}
+
 #[inline]
 fn record_word(
     word: &str,
-    stopwords: &FastHashSet<&'static str>,
+    stopwords: &StopwordFilter<'_>,
     word_counts: &mut FastHashMap<String, u32>,
 ) {
     if stopwords.contains(word) {
@@ -117,11 +149,47 @@ fn record_word(
     }
 }
 
-fn analyze_vocabulary_iter<'a, I>(contents: I) -> VocabularyResult
+#[inline]
+fn extract_words_from_slice(
+    slice: &str,
+    word_re: &Regex,
+    stopwords: &StopwordFilter<'_>,
+    word_counts: &mut FastHashMap<String, u32>,
+    scratch: &mut String,
+    nfc_scratch: &mut String,
+) {
+    if slice.is_empty() {
+        return;
+    }
+    for mat in word_re.find_iter(slice) {
+        let token = mat.as_str();
+        scratch.clear();
+        if token.is_ascii() {
+            for &b in token.as_bytes() {
+                scratch.push(b.to_ascii_lowercase() as char);
+            }
+        } else {
+            nfc_scratch.clear();
+            nfc_scratch.extend(token.nfc());
+            for ch in nfc_scratch.chars() {
+                for lc in ch.to_lowercase() {
+                    scratch.push(lc);
+                }
+            }
+        }
+        record_word(scratch.as_str(), stopwords, word_counts);
+    }
+}
+
+fn analyze_vocabulary_iter<'a, I>(contents: I, custom_stopwords: Option<&[String]>) -> VocabularyResult
 where
     I: Iterator<Item = &'a str>,
 {
-    let stopwords = get_stopwords();
+    let custom_set = custom_stopwords.map(build_custom_stopwords_set);
+    let stopwords = match &custom_set {
+        Some(set) => StopwordFilter::Custom(set),
+        None => StopwordFilter::Default(get_stopwords()),
+    };
     let mut word_counts: FastHashMap<String, u32> = FastHashMap::default();
     let mut emoji_counts: FastHashMap<String, u32> = FastHashMap::default();
 
@@ -152,7 +220,7 @@ where
                     for &b in &bytes[start..i] {
                         scratch.push(b.to_ascii_lowercase() as char);
                     }
-                    record_word(scratch.as_str(), stopwords, &mut word_counts);
+                    record_word(scratch.as_str(), &stopwords, &mut word_counts);
                 } else {
                     i += 1;
                 }
@@ -160,42 +228,34 @@ where
             continue;
         }
 
-        // Single-pass emoji counting; skip replace_all when no emoji matched
-        let mut has_emoji = false;
+        // Single-pass emoji counting & word extraction on slices between emojis
+        let mut last_end = 0usize;
         for mat in emoji_re.find_iter(content) {
-            has_emoji = true;
             let emoji_str = mat.as_str();
             if let Some(count) = emoji_counts.get_mut(emoji_str) {
                 *count += 1;
             } else {
                 emoji_counts.insert(emoji_str.to_string(), 1);
             }
+            extract_words_from_slice(
+                &content[last_end..mat.start()],
+                word_re,
+                &stopwords,
+                &mut word_counts,
+                &mut scratch,
+                &mut nfc_scratch,
+            );
+            last_end = mat.end();
         }
 
-        let without_emoji: Cow<'_, str> = if has_emoji {
-            emoji_re.replace_all(content, " ")
-        } else {
-            Cow::Borrowed(content)
-        };
-
-        for mat in word_re.find_iter(&without_emoji) {
-            let token = mat.as_str();
-            scratch.clear();
-            if token.is_ascii() {
-                for &b in token.as_bytes() {
-                    scratch.push(b.to_ascii_lowercase() as char);
-                }
-            } else {
-                nfc_scratch.clear();
-                nfc_scratch.extend(token.nfc());
-                for ch in nfc_scratch.chars() {
-                    for lc in ch.to_lowercase() {
-                        scratch.push(lc);
-                    }
-                }
-            }
-            record_word(scratch.as_str(), stopwords, &mut word_counts);
-        }
+        extract_words_from_slice(
+            &content[last_end..],
+            word_re,
+            &stopwords,
+            &mut word_counts,
+            &mut scratch,
+            &mut nfc_scratch,
+        );
     }
 
     VocabularyResult {
@@ -205,10 +265,25 @@ where
 }
 
 pub fn analyze_vocabulary(messages: &[RawMessageInput]) -> VocabularyResult {
-    analyze_vocabulary_iter(messages.iter().filter_map(|m| m.content.as_deref()))
+    analyze_vocabulary_with_stopwords(messages, None)
+}
+
+pub fn analyze_vocabulary_with_stopwords(
+    messages: &[RawMessageInput],
+    custom_stopwords: Option<&[String]>,
+) -> VocabularyResult {
+    analyze_vocabulary_iter(messages.iter().filter_map(|m| m.content.as_deref()), custom_stopwords)
 }
 
 pub fn analyze_vocabulary_packed(contents_bytes: &[u8], contents_lens: &[u32]) -> VocabularyResult {
+    analyze_vocabulary_packed_with_stopwords(contents_bytes, contents_lens, None)
+}
+
+pub fn analyze_vocabulary_packed_with_stopwords(
+    contents_bytes: &[u8],
+    contents_lens: &[u32],
+    custom_stopwords: Option<&[String]>,
+) -> VocabularyResult {
     let mut offset: usize = 0;
     let iter = contents_lens.iter().filter_map(|&len| {
         let len = len as usize;
@@ -221,7 +296,7 @@ pub fn analyze_vocabulary_packed(contents_bytes: &[u8], contents_lens: &[u32]) -
         offset = end;
         slice
     });
-    analyze_vocabulary_iter(iter)
+    analyze_vocabulary_iter(iter, custom_stopwords)
 }
 
 #[cfg(test)]
@@ -301,5 +376,26 @@ mod tests {
         assert!(res.top_emojis.contains(&TermCount { term: "👍🏻".to_string(), count: 1 }));
         assert!(res.top_emojis.contains(&TermCount { term: "1️⃣".to_string(), count: 1 }));
         assert!(res.top_emojis.contains(&TermCount { term: "❤️".to_string(), count: 1 }));
+    }
+
+    #[test]
+    fn test_analyze_vocabulary_custom_stopwords() {
+        let messages = vec![RawMessageInput {
+            content: Some("Anh café café ok".to_string()),
+        }];
+        let custom = vec!["CAFÉ".to_string()];
+        let res = analyze_vocabulary_with_stopwords(&messages, Some(&custom));
+        assert_eq!(
+            res.top_words,
+            vec![
+                TermCount { term: "anh".to_string(), count: 1 },
+                TermCount { term: "ok".to_string(), count: 1 },
+            ]
+        );
+
+        let empty: Vec<String> = Vec::new();
+        let res_empty = analyze_vocabulary_with_stopwords(&messages, Some(&empty));
+        assert_eq!(res_empty.top_words[0], TermCount { term: "café".to_string(), count: 2 });
+        assert_eq!(res_empty.top_words.len(), 3);
     }
 }

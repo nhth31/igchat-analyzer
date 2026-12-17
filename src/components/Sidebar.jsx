@@ -38,7 +38,9 @@ export default function Sidebar({
     setSortBy(newSort);
     try {
       localStorage.setItem('hoi_am_conv_sort', newSort);
-    } catch {}
+    } catch {
+      // Ignore storage quota or private-mode errors
+    }
   };
 
   const normalizedQuery = query.trim().toLocaleLowerCase('vi');

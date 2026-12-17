@@ -1311,13 +1311,23 @@ test('settings helpers default allowExternalMediaPreview and mediaSizes, clamp v
   try {
     assert.deepEqual(loadAppSettings(), {
       allowExternalMediaPreview: false,
+      externalMediaPolicy: {
+        ...DEFAULT_SETTINGS.externalMediaPolicy,
+        customDomains: [],
+      },
+      analysis: { ...DEFAULT_SETTINGS.analysis },
       mediaSizes: { ...DEFAULT_SETTINGS.mediaSizes },
     });
 
-    // Backward compatibility: older stored JSON without mediaSizes
+    // Backward compatibility: older stored JSON without mediaSizes, analysis, or externalMediaPolicy
     store.set(SETTINGS_STORAGE_KEY, JSON.stringify({ allowExternalMediaPreview: true }));
     assert.deepEqual(loadAppSettings(), {
       allowExternalMediaPreview: true,
+      externalMediaPolicy: {
+        ...DEFAULT_SETTINGS.externalMediaPolicy,
+        customDomains: [],
+      },
+      analysis: { ...DEFAULT_SETTINGS.analysis },
       mediaSizes: { ...DEFAULT_SETTINGS.mediaSizes },
     });
 
@@ -1333,6 +1343,11 @@ test('settings helpers default allowExternalMediaPreview and mediaSizes, clamp v
     });
     assert.deepEqual(saved, {
       allowExternalMediaPreview: true,
+      externalMediaPolicy: {
+        ...DEFAULT_SETTINGS.externalMediaPolicy,
+        customDomains: [],
+      },
+      analysis: { ...DEFAULT_SETTINGS.analysis },
       mediaSizes: {
         gif: 360,
         sticker: MEDIA_SIZE_LIMITS.sticker.max,
@@ -1353,6 +1368,11 @@ test('settings helpers default allowExternalMediaPreview and mediaSizes, clamp v
     store.set(SETTINGS_STORAGE_KEY, '{corrupt json');
     assert.deepEqual(loadAppSettings(), {
       allowExternalMediaPreview: false,
+      externalMediaPolicy: {
+        ...DEFAULT_SETTINGS.externalMediaPolicy,
+        customDomains: [],
+      },
+      analysis: { ...DEFAULT_SETTINGS.analysis },
       mediaSizes: { ...DEFAULT_SETTINGS.mediaSizes },
     });
   } finally {
@@ -1521,6 +1541,112 @@ test('timelineBuckets chooses automatic granularity and aggregates weekly and mo
   assert.equal(monthly[1].cumulative, 16);
   assert.equal(monthly[1].firstActiveKey, '2026-02-02');
 });
+
+test('settings analysis and per-domain external media policy normalize and match domains accurately', async () => {
+  const {
+    DEFAULT_STOPWORDS,
+    normalizeAnalysisSettings,
+    parseStopwordsInput,
+    normalizeDomainEntry,
+    evaluateExternalMediaUrl,
+  } = await import('./src/utils/settings.js');
+
+  const clamped = normalizeAnalysisSettings({
+    initiatorResetHour: 99,
+    maxResponseHours: 0,
+    excludeReactions: false,
+    customStopwords: ['  Cà ', 'cà', 'PHÊ', ''],
+  });
+  assert.equal(clamped.initiatorResetHour, 6);
+  assert.equal(clamped.maxResponseHours, 1);
+  assert.equal(clamped.excludeReactions, false);
+  assert.deepEqual(clamped.customStopwords, ['cà', 'phê']);
+
+  // Empty custom stopwords array is preserved (zero stopwords), whereas default list collapses to null
+  assert.deepEqual(normalizeAnalysisSettings({ customStopwords: [] }).customStopwords, []);
+  assert.equal(normalizeAnalysisSettings({ customStopwords: [...DEFAULT_STOPWORDS] }).customStopwords, null);
+  assert.deepEqual(parseStopwordsInput('Anh, em;\ncà phê, anh'), ['anh', 'em', 'cà phê']);
+
+  // Domain normalization & matching
+  assert.equal(normalizeDomainEntry('https://www.Media.Tenor.com/view/abc?x=1'), 'media.tenor.com');
+  assert.equal(normalizeDomainEntry('*.Imgur.com:443'), 'imgur.com');
+  assert.equal(normalizeDomainEntry('not a domain'), '');
+
+  // Master switch off blocks everything
+  assert.deepEqual(
+    evaluateExternalMediaUrl('https://media.giphy.com/media/1/giphy.gif', { allowExternalMediaPreview: false }),
+    { allowed: false, reason: 'disabled', domain: 'media.giphy.com' },
+  );
+
+  // Master switch on + default policy allows giphy & tenor, blocks metaCdn & unknown domains
+  const enabledDefault = { allowExternalMediaPreview: true };
+  assert.equal(evaluateExternalMediaUrl('https://media.giphy.com/media/1/giphy.gif', enabledDefault).allowed, true);
+  assert.equal(evaluateExternalMediaUrl('https://c.tenor.com/abc/tenor.gif', enabledDefault).allowed, true);
+  assert.deepEqual(
+    evaluateExternalMediaUrl('https://scontent.cdninstagram.com/v/a.jpg', enabledDefault),
+    { allowed: false, reason: 'domain-blocked', domain: 'scontent.cdninstagram.com' },
+  );
+  assert.deepEqual(
+    evaluateExternalMediaUrl('https://i.imgur.com/cat.gif', enabledDefault),
+    { allowed: false, reason: 'domain-blocked', domain: 'i.imgur.com' },
+  );
+
+  // Custom domain matches root and subdomains; turning preset off blocks it
+  const customPolicy = {
+    allowExternalMediaPreview: true,
+    externalMediaPolicy: {
+      giphy: false,
+      tenor: true,
+      metaCdn: true,
+      allowOtherDomains: false,
+      customDomains: ['imgur.com'],
+    },
+  };
+  assert.equal(evaluateExternalMediaUrl('https://media.giphy.com/media/1/giphy.gif', customPolicy).allowed, false);
+  assert.equal(evaluateExternalMediaUrl('https://scontent.cdninstagram.com/v/a.jpg', customPolicy).allowed, true);
+  assert.equal(evaluateExternalMediaUrl('https://i.imgur.com/cat.gif', customPolicy).allowed, true);
+  assert.equal(evaluateExternalMediaUrl('https://example.org/pic.png', customPolicy).allowed, false);
+});
+
+test('custom analysis options work identically in JS fallback and Rust WASM', async () => {
+  const { initWasm } = await import('./src/wasm/loader.js');
+  const { calculateConversationStatsJs, calculateConversationStatsWasm } = await import('./src/utils/statsCalculator.js');
+  const { analyzeVocabularyJs, analyzeVocabularyWasm } = await import('./src/utils/wordAnalysis.js');
+  await initWasm();
+
+  const msgs = [
+    message(8, 1, 'An', 'anh chào buổi tối', 0),
+    message(8, 4, 'Bình', 'chào buổi sáng ok', 0),
+    message(8, 4, 'An', 'Reacted ❤️ to your message', 10),
+  ];
+
+  const customStatsOpts = {
+    initiatorResetHour: 0,
+    maxResponseHours: 2,
+    excludeReactions: false,
+  };
+  const statsJs = calculateConversationStatsJs(msgs, ['An', 'Bình'], customStatsOpts);
+  const statsWasm = calculateConversationStatsWasm(msgs, ['An', 'Bình'], customStatsOpts);
+  assert.deepStrictEqual(statsWasm, statsJs);
+  assert.equal(statsWasm.totalMessages, 3);
+  assert.equal(statsWasm.initiatorStats.totalSessions, 1);
+  assert.equal(statsWasm.avgResponseMinutes, 10);
+
+  // Custom stopwords: filter out 'chào', keep 'anh' and 'ok'
+  const vocabOpts = { customStopwords: ['chào', 'buổi'] };
+  const vocabJs = analyzeVocabularyJs(msgs, vocabOpts);
+  const vocabWasm = analyzeVocabularyWasm(msgs, vocabOpts);
+  assert.deepStrictEqual(vocabWasm, vocabJs);
+  assert.ok(vocabWasm.topWords.some((item) => item.term === 'anh'));
+  assert.ok(!vocabWasm.topWords.some((item) => item.term === 'chào'));
+
+  // Empty custom stopwords disables filtering completely
+  const emptyStopJs = analyzeVocabularyJs(msgs, { customStopwords: [] });
+  const emptyStopWasm = analyzeVocabularyWasm(msgs, { customStopwords: [] });
+  assert.deepStrictEqual(emptyStopWasm, emptyStopJs);
+  assert.ok(emptyStopWasm.topWords.some((item) => item.term === 'chào' && item.count === 2));
+});
+
 
 
 

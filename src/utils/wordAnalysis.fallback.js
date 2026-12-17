@@ -1,4 +1,5 @@
 import emojiRegex from 'emoji-regex';
+import { DEFAULT_STOPWORDS, normalizeStopwordToken } from './settings.js';
 
 const SYSTEM_PATTERNS = [
   /đã gửi một (file đính kèm|tệp đính kèm|hình ảnh|ảnh|video|file|tệp|đoạn ghi âm)/i,
@@ -14,11 +15,7 @@ const SYSTEM_PATTERNS = [
   /đã phản ứng\s+.*với tin nhắn của bạn/i,
 ];
 
-const STOPWORDS = new Set([
-  'và', 'thì', 'là', 'mà', 'ở', 'của', 'cho', 'với', 'nè', 'nha', 'nhé', 'ơi', 'ạ',
-  'em', 'anh', 'mình', 'tôi', 'bạn', 'có', 'được', 'đã', 'đang', 'sẽ', 'này', 'đó',
-  'kia', 'rồi', 'nhưng', 'hay', 'thôi', 'đi', 'ừ', 'uh', 'ok', 'oke',
-]);
+const STOPWORDS = new Set(DEFAULT_STOPWORDS);
 
 const WORD_PATTERN = /[\p{L}\p{M}\p{N}]+/gu;
 const EMOJI_PATTERN = emojiRegex();
@@ -36,7 +33,20 @@ function sortedTerms(counts) {
     .slice(0, TOP_LIMIT);
 }
 
-export function analyzeVocabularyJs(messages = []) {
+function resolveStopwordsSet(options) {
+  if (!Array.isArray(options?.customStopwords)) {
+    return STOPWORDS;
+  }
+  const set = new Set();
+  for (const raw of options.customStopwords) {
+    const word = normalizeStopwordToken(raw);
+    if (word) set.add(word);
+  }
+  return set;
+}
+
+export function analyzeVocabularyJs(messages = [], options = {}) {
+  const stopwords = resolveStopwordsSet(options);
   const wordCounts = new Map();
   const emojiCounts = new Map();
 
@@ -51,7 +61,7 @@ export function analyzeVocabularyJs(messages = []) {
     const withoutEmoji = content.replace(EMOJI_PATTERN, ' ');
     for (const rawWord of withoutEmoji.match(WORD_PATTERN) || []) {
       const word = rawWord.normalize('NFC').toLocaleLowerCase('vi');
-      if (!STOPWORDS.has(word)) wordCounts.set(word, (wordCounts.get(word) || 0) + 1);
+      if (!stopwords.has(word)) wordCounts.set(word, (wordCounts.get(word) || 0) + 1);
     }
   }
 

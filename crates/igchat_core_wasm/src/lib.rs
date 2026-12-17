@@ -18,20 +18,21 @@ pub fn fix_encoding(input: &str) -> String {
 }
 
 #[wasm_bindgen]
-pub fn fix_encoding_batch(inputs: Vec<String>) -> Vec<String> {
-    encoding::fix_encoding_batch(inputs)
-}
-
-#[wasm_bindgen]
 pub fn is_system_message_text(text: &str) -> bool {
     word_analysis::is_system_message_text(text)
 }
 
 #[wasm_bindgen]
-pub fn analyze_vocabulary(messages_val: JsValue) -> Result<JsValue, JsValue> {
+pub fn analyze_vocabulary(
+    messages_val: JsValue,
+    custom_stopwords: Option<Vec<String>>,
+) -> Result<JsValue, JsValue> {
     let messages: Vec<word_analysis::RawMessageInput> = serde_wasm_bindgen::from_value(messages_val)
         .unwrap_or_default();
-    let result = word_analysis::analyze_vocabulary(&messages);
+    let result = word_analysis::analyze_vocabulary_with_stopwords(
+        &messages,
+        custom_stopwords.as_deref(),
+    );
     result
         .serialize(&JSON_SERIALIZER)
         .map_err(|e| JsValue::from_str(&e.to_string()))
@@ -41,8 +42,13 @@ pub fn analyze_vocabulary(messages_val: JsValue) -> Result<JsValue, JsValue> {
 pub fn analyze_vocabulary_packed(
     contents_bytes: &[u8],
     contents_lens: &[u32],
+    custom_stopwords: Option<Vec<String>>,
 ) -> Result<JsValue, JsValue> {
-    let result = word_analysis::analyze_vocabulary_packed(contents_bytes, contents_lens);
+    let result = word_analysis::analyze_vocabulary_packed_with_stopwords(
+        contents_bytes,
+        contents_lens,
+        custom_stopwords.as_deref(),
+    );
     result
         .serialize(&JSON_SERIALIZER)
         .map_err(|e| JsValue::from_str(&e.to_string()))
@@ -57,12 +63,21 @@ pub fn is_reaction_message(content: Option<String>) -> bool {
 pub fn calculate_conversation_stats(
     messages_val: JsValue,
     participants_val: JsValue,
+    initiator_reset_hour: Option<u32>,
+    max_response_hours: Option<u32>,
+    exclude_reactions: Option<bool>,
 ) -> Result<JsValue, JsValue> {
     let messages: Vec<stats::StatsMessageInput> = serde_wasm_bindgen::from_value(messages_val)
         .unwrap_or_default();
     let participants: Vec<String> = serde_wasm_bindgen::from_value(participants_val)
         .unwrap_or_default();
-    let result = stats::calculate_conversation_stats(&messages, &participants);
+    let defaults = stats::StatsOptions::default();
+    let options = stats::StatsOptions {
+        initiator_reset_hour: initiator_reset_hour.unwrap_or(defaults.initiator_reset_hour),
+        max_response_hours: max_response_hours.unwrap_or(defaults.max_response_hours),
+        exclude_reactions: exclude_reactions.unwrap_or(defaults.exclude_reactions),
+    };
+    let result = stats::calculate_conversation_stats_with_options(&messages, &participants, options);
     result
         .serialize(&JSON_SERIALIZER)
         .map_err(|e| JsValue::from_str(&e.to_string()))
@@ -79,8 +94,17 @@ pub fn calculate_conversation_stats_packed(
     participants: Vec<String>,
     tz_offset_minutes: i32,
     has_dst: bool,
+    initiator_reset_hour: Option<u32>,
+    max_response_hours: Option<u32>,
+    exclude_reactions: Option<bool>,
 ) -> Result<JsValue, JsValue> {
-    let result = stats::calculate_conversation_stats_packed(
+    let defaults = stats::StatsOptions::default();
+    let options = stats::StatsOptions {
+        initiator_reset_hour: initiator_reset_hour.unwrap_or(defaults.initiator_reset_hour),
+        max_response_hours: max_response_hours.unwrap_or(defaults.max_response_hours),
+        exclude_reactions: exclude_reactions.unwrap_or(defaults.exclude_reactions),
+    };
+    let result = stats::calculate_conversation_stats_packed_with_options(
         timestamps,
         sender_ids,
         &unique_senders,
@@ -89,6 +113,7 @@ pub fn calculate_conversation_stats_packed(
         &participants,
         tz_offset_minutes,
         has_dst,
+        options,
     );
     result
         .serialize(&JSON_SERIALIZER)
