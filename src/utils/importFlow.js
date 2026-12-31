@@ -101,6 +101,7 @@ export async function importMetaZip(file, dependencies = {}) {
     && typeof Worker !== 'undefined'
   );
 
+  let workerFellBack = false;
   if (canUseWorker) {
     try {
       return await importViaWorker(file, { onPhase, onProgress });
@@ -108,14 +109,17 @@ export async function importMetaZip(file, dependencies = {}) {
       if (error?.message !== 'WORKER_UNAVAILABLE') {
         throw error;
       }
+      workerFellBack = true;
       console.warn('ZIP Import Worker unavailable, falling back to main thread:', error.cause);
     }
   }
 
-  return runImportStream(file, {
+  const summary = await runImportStream(file, {
     ...dependencies,
     parseStream: dependencies.parseStream || defaultParseStream,
     onPhase,
     onProgress,
   });
+  // A worker crash may have committed writes before main-thread retry saw duplicates.
+  return workerFellBack ? { ...summary, touchedConversationIds: null } : summary;
 }

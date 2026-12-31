@@ -46,6 +46,7 @@ const SETTINGS_TABS = [
 ];
 
 const MEDIA_SIZE_KEYS = ['gif', 'sticker', 'image', 'video'];
+const SLIDER_COMMIT_DELAY_MS = 220;
 
 function resolveTabId(tab) {
   return SETTINGS_TABS.some((item) => item.id === tab) ? tab : 'appearance';
@@ -86,8 +87,48 @@ export default function SettingsModal({
     [effectiveStopwords],
   );
   const [stopwordsDraft, setStopwordsDraft] = useState(effectiveStopwordsText);
+  const [resetHourDraft, setResetHourDraft] = useState(analysis.initiatorResetHour);
+  const [maxResponseDraft, setMaxResponseDraft] = useState(analysis.maxResponseHours);
   const [domainInput, setDomainInput] = useState('');
   const [domainError, setDomainError] = useState('');
+  const pendingSliderRef = useRef(null);
+  const sliderTimerRef = useRef(null);
+  const onUpdateSettingsRef = useRef(onUpdateSettings);
+  onUpdateSettingsRef.current = onUpdateSettings;
+
+  const flushSliderCommit = () => {
+    if (sliderTimerRef.current !== null) {
+      clearTimeout(sliderTimerRef.current);
+      sliderTimerRef.current = null;
+    }
+    const pending = pendingSliderRef.current;
+    if (!pending) return;
+    pendingSliderRef.current = null;
+    onUpdateSettingsRef.current?.({ analysis: pending });
+  };
+
+  const scheduleSliderChange = (key, rawValue) => {
+    const value = Number(rawValue);
+    if (key === 'initiatorResetHour') setResetHourDraft(value);
+    else if (key === 'maxResponseHours') setMaxResponseDraft(value);
+    pendingSliderRef.current = { ...pendingSliderRef.current, [key]: value };
+    if (sliderTimerRef.current !== null) clearTimeout(sliderTimerRef.current);
+    sliderTimerRef.current = setTimeout(flushSliderCommit, SLIDER_COMMIT_DELAY_MS);
+  };
+
+  useEffect(() => {
+    if (pendingSliderRef.current?.initiatorResetHour === undefined) {
+      setResetHourDraft(analysis.initiatorResetHour);
+    }
+  }, [analysis.initiatorResetHour]);
+
+  useEffect(() => {
+    if (pendingSliderRef.current?.maxResponseHours === undefined) {
+      setMaxResponseDraft(analysis.maxResponseHours);
+    }
+  }, [analysis.maxResponseHours]);
+
+  useEffect(() => () => flushSliderCommit(), []);
 
   useEffect(() => {
     setActiveTab(resolveTabId(initialTab));
@@ -398,8 +439,15 @@ export default function SettingsModal({
                   <button
                     type="button"
                     className="settings-reset-button"
-                    disabled={isDefaultAnalysis}
+                    disabled={isDefaultAnalysis && !pendingSliderRef.current}
                     onClick={() => {
+                      if (sliderTimerRef.current !== null) {
+                        clearTimeout(sliderTimerRef.current);
+                        sliderTimerRef.current = null;
+                      }
+                      pendingSliderRef.current = null;
+                      setResetHourDraft(DEFAULT_ANALYSIS_SETTINGS.initiatorResetHour);
+                      setMaxResponseDraft(DEFAULT_ANALYSIS_SETTINGS.maxResponseHours);
                       setStopwordsDraft(DEFAULT_STOPWORDS.join(', '));
                       onUpdateSettings?.({ analysis: { ...DEFAULT_ANALYSIS_SETTINGS } });
                     }}
@@ -416,7 +464,7 @@ export default function SettingsModal({
                         {t('settings.resetHourLabel')}
                       </label>
                       <span className="settings-slider-value">
-                        {String(analysis.initiatorResetHour).padStart(2, '0')}:00
+                        {String(resetHourDraft).padStart(2, '0')}:00
                       </span>
                     </div>
                     <input
@@ -426,16 +474,14 @@ export default function SettingsModal({
                       min={ANALYSIS_LIMITS.initiatorResetHour.min}
                       max={ANALYSIS_LIMITS.initiatorResetHour.max}
                       step={ANALYSIS_LIMITS.initiatorResetHour.step}
-                      value={analysis.initiatorResetHour}
+                      value={resetHourDraft}
                       aria-label={t('settings.resetHourAria')}
-                      onChange={(event) =>
-                        onUpdateSettings?.({
-                          analysis: {
-                            ...analysis,
-                            initiatorResetHour: Number(event.target.value),
-                          },
-                        })
-                      }
+                      onChange={(event) => scheduleSliderChange('initiatorResetHour', event.target.value)}
+                      onPointerUp={flushSliderCommit}
+                      onMouseUp={flushSliderCommit}
+                      onTouchEnd={flushSliderCommit}
+                      onKeyUp={flushSliderCommit}
+                      onBlur={flushSliderCommit}
                     />
                     <span className="settings-slider-hint">{t('settings.resetHourHint')}</span>
                   </div>
@@ -446,7 +492,7 @@ export default function SettingsModal({
                         {t('settings.maxRespLabel')}
                       </label>
                       <span className="settings-slider-value">
-                        {t('settings.maxRespValue', { hours: analysis.maxResponseHours })}
+                        {t('settings.maxRespValue', { hours: maxResponseDraft })}
                       </span>
                     </div>
                     <input
@@ -456,16 +502,14 @@ export default function SettingsModal({
                       min={ANALYSIS_LIMITS.maxResponseHours.min}
                       max={ANALYSIS_LIMITS.maxResponseHours.max}
                       step={ANALYSIS_LIMITS.maxResponseHours.step}
-                      value={analysis.maxResponseHours}
+                      value={maxResponseDraft}
                       aria-label={t('settings.maxRespAria')}
-                      onChange={(event) =>
-                        onUpdateSettings?.({
-                          analysis: {
-                            ...analysis,
-                            maxResponseHours: Number(event.target.value),
-                          },
-                        })
-                      }
+                      onChange={(event) => scheduleSliderChange('maxResponseHours', event.target.value)}
+                      onPointerUp={flushSliderCommit}
+                      onMouseUp={flushSliderCommit}
+                      onTouchEnd={flushSliderCommit}
+                      onKeyUp={flushSliderCommit}
+                      onBlur={flushSliderCommit}
                     />
                     <span className="settings-slider-hint">{t('settings.maxRespHint')}</span>
                   </div>

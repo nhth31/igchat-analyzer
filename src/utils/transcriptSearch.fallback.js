@@ -70,6 +70,45 @@ export function transcriptDayKey(timestamp) {
   return `${year}-${month}-${day}`;
 }
 
+/**
+ * Binary lower-bound lookup for the first message matching a local `YYYY-MM-DD`
+ * day key inside a timestamp-ascending array (falls back to linear scan if
+ * boundary timestamps are non-finite).
+ */
+export function findFirstMessageIndexForDay(messages, dayKey) {
+  if (!Array.isArray(messages) || messages.length === 0 || typeof dayKey !== 'string') return -1;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
+  if (!match) return -1;
+  if (
+    !Number.isFinite(Number(messages[0]?.timestamp_ms))
+    || !Number.isFinite(Number(messages[messages.length - 1]?.timestamp_ms))
+  ) {
+    return messages.findIndex((m) => transcriptDayKey(m?.timestamp_ms) === dayKey);
+  }
+  const dayStartMs = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0, 0).getTime();
+  if (!Number.isFinite(dayStartMs)) return -1;
+
+  let low = 0;
+  let high = messages.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    const ts = Number(messages[mid]?.timestamp_ms);
+    if (!Number.isFinite(ts)) {
+      return messages.findIndex((m) => transcriptDayKey(m?.timestamp_ms) === dayKey);
+    }
+    if (ts < dayStartMs) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  while (low > 0 && transcriptDayKey(messages[low - 1]?.timestamp_ms) === dayKey) {
+    low -= 1;
+  }
+  if (low >= messages.length) return -1;
+  return transcriptDayKey(messages[low]?.timestamp_ms) === dayKey ? low : -1;
+}
+
 const TRANSCRIPT_TIME_FORMATTERS = {
   'vi-VN': new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit' }),
   'en-US': new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }),
