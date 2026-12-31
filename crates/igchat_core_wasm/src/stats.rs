@@ -26,9 +26,9 @@ fn get_reaction_pattern_set() -> &'static RegexSet {
     REACTION_PATTERN_SET.get_or_init(|| {
         RegexSet::new([
             r"(?i)^Reacted\s+.*to your message$",
-            r"(?i)^Reacted\s+to your message",
+            r"(?i)^Reacted\s+to your message$",
             r"(?i)^Đã bày tỏ cảm xúc\s+.*về tin nhắn của bạn$",
-            r"(?i)^Đã bày tỏ cảm xúc\s+về tin nhắn của bạn",
+            r"(?i)^Đã bày tỏ cảm xúc\s+về tin nhắn của bạn$",
             r"(?i)^Đã phản ứng\s+.*với tin nhắn của bạn$",
             r"(?i)^Liked a message$",
             r"(?i)^Đã thích một tin nhắn$",
@@ -148,23 +148,6 @@ fn get_ord_and_hour(
     let rem_secs = total_secs.rem_euclid(86400);
     let hour = (rem_secs / 3600) as u32;
     (ord, hour)
-}
-
-#[inline]
-fn get_initiator_cycle_ord(
-    timestamp_ms: f64,
-    reset_hour: u32,
-    default_offset_ms: f64,
-    has_dst: bool,
-    dst_cache: &mut FastHashMap<i64, f64>,
-) -> i64 {
-    get_ord_and_hour(
-        timestamp_ms - (reset_hour as f64) * 3600.0 * 1000.0,
-        default_offset_ms,
-        has_dst,
-        dst_cache,
-    )
-    .0
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -445,13 +428,11 @@ pub fn calculate_conversation_stats_packed_with_options(
         }
         previous_message = Some((sid, timestamp));
 
-        let cycle_ord = get_initiator_cycle_ord(
-            timestamp,
-            options.initiator_reset_hour,
-            default_offset_ms,
-            has_dst,
-            &mut dst_cache,
-        );
+        let cycle_ord = if hour < options.initiator_reset_hour {
+            ord - 1
+        } else {
+            ord
+        };
         if visited_3am_cycles.insert(cycle_ord) {
             total_initiations += 1;
             initiator_counts[sid] += 1;
@@ -766,7 +747,7 @@ pub fn calculate_conversation_stats_with_options(
         &contents_lens,
         participants,
         0,
-        false,
+        cfg!(target_arch = "wasm32"),
         options,
     )
 }
@@ -790,9 +771,13 @@ mod tests {
     #[test]
     fn test_reaction_fast_path() {
         assert!(is_reaction_message(Some("Reacted ❤️ to your message")));
+        assert!(is_reaction_message(Some("Reacted to your message")));
         assert!(is_reaction_message(Some("Đã bày tỏ cảm xúc ❤️ về tin nhắn của bạn")));
+        assert!(is_reaction_message(Some("Đã bày tỏ cảm xúc về tin nhắn của bạn")));
         assert!(is_reaction_message(Some("Liked a message")));
         assert!(is_reaction_message(Some("Đã thích một tin nhắn")));
+        assert!(!is_reaction_message(Some("Reacted to your message yesterday")));
+        assert!(!is_reaction_message(Some("Đã bày tỏ cảm xúc về tin nhắn của bạn hôm qua")));
         assert!(!is_reaction_message(Some("Chúc bạn một ngày vui")));
         assert!(!is_reaction_message(Some("")));
         assert!(!is_reaction_message(None));

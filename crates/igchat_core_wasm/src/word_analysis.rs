@@ -43,17 +43,19 @@ fn get_stopwords() -> &'static FastHashSet<&'static str> {
 fn get_system_pattern_set() -> &'static RegexSet {
     SYSTEM_PATTERN_SET.get_or_init(|| {
         RegexSet::new([
-            r"(?i)đã gửi một (file đính kèm|tệp đính kèm|hình ảnh|ảnh|video|file|tệp|đoạn ghi âm)",
-            r"(?i)sent (an attachment|a photo|a video|a file|an audio file)",
-            r"(?i)cuộc gọi (video|thoại|âm thanh)",
-            r"(?i)(video|audio|phone) call (started|ended|missed)",
-            r"(?i)tin nhắn đã (bị thu hồi|được gỡ)",
-            r"(?i)this message was unsent",
-            r"(?i)reacted\s+.*to your message",
-            r"(?i)đã bày tỏ cảm xúc\s+.*về tin nhắn của bạn",
-            r"(?i)liked a message",
-            r"(?i)đã thích một tin nhắn",
-            r"(?i)đã phản ứng\s+.*với tin nhắn của bạn",
+            r"(?i)^(?:[\p{L}\p{N}._-]+(?:\s+[\p{L}\p{N}._-]+){0,3}\s+)?đã gửi một (?:file đính kèm|tệp đính kèm|hình ảnh|ảnh|video|file|tệp|đoạn ghi âm|nhãn dán|sticker)\.?$",
+            r"(?i)^(?:[\p{L}\p{N}._-]+(?:\s+[\p{L}\p{N}._-]+){0,3}\s+)?sent (?:an attachment|a photo|a video|a file|an audio file|a sticker)\.?$",
+            r"(?i)^cuộc gọi (?:video|thoại|âm thanh)(?: (?:đã bắt đầu|đã kết thúc|bị nhỡ|nhỡ))?\.?$",
+            r"(?i)^(?:[\p{L}\p{N}._-]+(?:\s+[\p{L}\p{N}._-]+){0,3}\s+)?(?:đã bỏ lỡ|đã nhỡ|đã bắt đầu|đã kết thúc|đã gọi) (?:một )?cuộc gọi (?:video|thoại|âm thanh)\.?$",
+            r"(?i)^(?:video|audio|phone) call (?:started|ended|missed)\.?$",
+            r"(?i)^(?:[\p{L}\p{N}._-]+(?:\s+[\p{L}\p{N}._-]+){0,3}\s+)?(?:missed|started|ended) (?:(?:a|an) )?(?:video|audio|phone) call\.?$",
+            r"(?i)^tin nhắn đã (?:bị thu hồi|được gỡ)\.?$",
+            r"(?i)^this message was unsent\.?$",
+            r"(?i)^reacted\s+(?:.+\s+)?to your message\.?$",
+            r"(?i)^đã bày tỏ cảm xúc\s+(?:.+\s+)?về tin nhắn của bạn\.?$",
+            r"(?i)^đã phản ứng\s+(?:.+\s+)?với tin nhắn của bạn\.?$",
+            r"(?i)^liked a message\.?$",
+            r"(?i)^đã thích một tin nhắn\.?$",
         ])
         .unwrap()
     })
@@ -122,10 +124,7 @@ fn build_custom_stopwords_set(words: &[String]) -> FastHashSet<String> {
         if trimmed.is_empty() {
             continue;
         }
-        let normalized: String = trimmed
-            .nfc()
-            .flat_map(|ch| ch.to_lowercase())
-            .collect();
+        let normalized = trimmed.nfc().collect::<String>().to_lowercase();
         if !normalized.is_empty() {
             set.insert(normalized);
         }
@@ -171,9 +170,13 @@ fn extract_words_from_slice(
         } else {
             nfc_scratch.clear();
             nfc_scratch.extend(token.nfc());
-            for ch in nfc_scratch.chars() {
-                for lc in ch.to_lowercase() {
-                    scratch.push(lc);
+            if nfc_scratch.contains('Σ') {
+                scratch.push_str(&nfc_scratch.to_lowercase());
+            } else {
+                for ch in nfc_scratch.chars() {
+                    for lc in ch.to_lowercase() {
+                        scratch.push(lc);
+                    }
                 }
             }
         }
@@ -306,10 +309,39 @@ mod tests {
     #[test]
     fn test_system_messages() {
         assert!(is_system_message_text("Đã gửi một hình ảnh"));
+        assert!(is_system_message_text("Bạn đã gửi một file đính kèm."));
+        assert!(is_system_message_text("Lan đã gửi một video."));
         assert!(is_system_message_text("Sent an attachment"));
+        assert!(is_system_message_text("You sent a photo."));
         assert!(is_system_message_text("Cuộc gọi video đã kết thúc"));
+        assert!(is_system_message_text("Lan đã bỏ lỡ cuộc gọi video."));
+        assert!(is_system_message_text("You missed a video call."));
         assert!(is_system_message_text("This message was unsent"));
         assert!(is_system_message_text(""));
+        assert!(!is_system_message_text("Mai nhắc tớ về cuộc gọi video với Lan nhé!"));
+        assert!(!is_system_message_text("I sent a photo last night. Did you see it?"));
+        assert!(!is_system_message_text("Hôm qua, tớ đã gửi một hình ảnh."));
+        assert!(!is_system_message_text("She reacted angrily to your message yesterday"));
+        assert!(!is_system_message_text("He said liked a message"));
+    }
+
+    #[test]
+    fn test_greek_final_sigma_vocabulary_and_stopwords() {
+        let messages = vec![
+            RawMessageInput { content: Some("ΟΣ".to_string()) },
+            RawMessageInput { content: Some("ΣΟ".to_string()) },
+            RawMessageInput { content: Some("ΟΣΟΣ".to_string()) },
+        ];
+        let res = analyze_vocabulary(&messages);
+        assert!(res.top_words.contains(&TermCount { term: "ος".to_string(), count: 1 }));
+        assert!(res.top_words.contains(&TermCount { term: "σο".to_string(), count: 1 }));
+        assert!(res.top_words.contains(&TermCount { term: "οσος".to_string(), count: 1 }));
+
+        let custom = vec!["ΟΣ".to_string()];
+        let filtered = analyze_vocabulary_with_stopwords(&messages, Some(&custom));
+        assert!(!filtered.top_words.iter().any(|w| w.term == "ος"));
+        assert!(filtered.top_words.iter().any(|w| w.term == "σο"));
+        assert!(filtered.top_words.iter().any(|w| w.term == "οσος"));
     }
 
     #[test]

@@ -173,6 +173,51 @@ test('Dual-run Parity & Benchmark: All 4 Modules (JS vs Rust WASM)', async () =>
     'analyzeVocabulary parity failed with empty stopwords',
   );
 
+  // Known-answer Unicode edge cases: VS16 star (no invisible U+FE0F token) & Greek final sigma
+  const starMsgs = [{ content: '⭐️' }];
+  assert.deepStrictEqual(analyzeVocabularyJs(starMsgs), { topWords: [], topEmojis: [{ term: '⭐️', count: 1 }] }, 'JS VS16 star must not produce invisible word');
+  assert.deepStrictEqual(analyzeVocabularyWasm(starMsgs), { topWords: [], topEmojis: [{ term: '⭐️', count: 1 }] }, 'WASM VS16 star');
+
+  const complexUnicodeMsgs = [{ content: '⭐ text 🇻🇳 👍🏻 1️⃣ ❤️ 👨‍👩‍👧‍👦 🏴󠁧󠁢󠁥󠁮󠁧󠁿' }];
+  assert.deepStrictEqual(analyzeVocabularyWasm(complexUnicodeMsgs), analyzeVocabularyJs(complexUnicodeMsgs), 'Complex ZWJ/tag/VS16 parity');
+  assert.deepStrictEqual(analyzeVocabularyJs(complexUnicodeMsgs).topWords, [{ term: 'text', count: 1 }]);
+
+  const sigmaMsgs = [
+    { sender_name: 'A', content: 'ΟΣ', timestamp_ms: ts(8, 10, 0) },
+    { sender_name: 'B', content: 'ΣΟ', timestamp_ms: ts(8, 10, 5) },
+    { sender_name: 'A', content: 'ΟΣΟΣ', timestamp_ms: ts(8, 10, 10) },
+  ];
+  const wasmSigmaVocab = analyzeVocabularyWasm(sigmaMsgs);
+  const jsSigmaVocab = analyzeVocabularyJs(sigmaMsgs);
+  assert.deepStrictEqual(
+    Object.fromEntries(wasmSigmaVocab.topWords.map((w) => [w.term, w.count])),
+    { ος: 1, σο: 1, οσος: 1 },
+    'WASM vocabulary final sigma terms/counts',
+  );
+  assert.deepStrictEqual(wasmSigmaVocab.topEmojis, [], 'WASM vocabulary final sigma emojis');
+  assert.deepStrictEqual(wasmSigmaVocab, jsSigmaVocab, 'Vocabulary sigma parity');
+  const sigmaStopOpts = { customStopwords: ['ΟΣ'] };
+  const wasmSigmaStopped = analyzeVocabularyWasm(sigmaMsgs, sigmaStopOpts);
+  const jsSigmaStopped = analyzeVocabularyJs(sigmaMsgs, sigmaStopOpts);
+  assert.deepStrictEqual(wasmSigmaStopped, jsSigmaStopped, 'Custom stopword sigma parity');
+  assert.equal(wasmSigmaStopped.topWords.some((w) => w.term === 'ος'), false, 'Custom stopword ΟΣ must exclude ος');
+  assert.equal(wasmSigmaStopped.topWords.some((w) => w.term === 'σο'), true, 'Custom stopword ΟΣ must keep σο');
+  assert.equal(wasmSigmaStopped.topWords.some((w) => w.term === 'οσος'), true, 'Custom stopword ΟΣ must keep οσος');
+
+  const sigmaEngine = createSearchEngine(sigmaMsgs);
+  try {
+    for (const [q, expectedCount] of [['ΟΣ', 2], ['ος', 2], ['ΣΟ', 2], ['σο', 2], ['ΟΣΟΣ', 1]]) {
+      const opts = { matchMode: 'contains', caseSensitive: false };
+      assert.equal(searchTranscriptJs(sigmaMsgs, q, opts).length, expectedCount, `JS sigma search ${q}`);
+      assert.equal(searchTranscriptWasm(sigmaMsgs, q, opts).length, expectedCount, `Stateless WASM sigma search ${q}`);
+      assert.equal(sigmaEngine.search(q, opts).length, expectedCount, `Indexed WASM sigma search ${q}`);
+    }
+    const exactSigma = sigmaEngine.search('ΟΣ', { matchMode: 'exactWord', caseSensitive: false });
+    assert.deepEqual(Array.from(exactSigma), [0], 'Indexed exactWord final sigma');
+  } finally {
+    sigmaEngine.free();
+  }
+
   // -------------------------------------------------------------------------
   // 4. transcriptSearch.js: searchTranscript & TranscriptSearchEngine.from_packed
   // -------------------------------------------------------------------------

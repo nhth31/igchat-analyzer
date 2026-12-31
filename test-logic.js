@@ -3098,6 +3098,204 @@ test('i18n dictionaries stay 100% key-aligned between vi and en and format local
   assert.equal(enMonthly[0].date, 'Feb 2026');
 });
 
+test('timezone offsets and calendar-based initiator reset match known answers across TZ processes', async (t) => {
+  const { execFileSync } = await import('node:child_process');
+  const script = `
+    import assert from 'node:assert/strict';
+    import { initWasm, isWasmReady, wasmCore } from './src/wasm/loader.js';
+    import { calculateConversationStatsJs, calculateConversationStatsWasm } from './src/utils/statsCalculator.js';
+    import { packAnalyzeMessages } from './src/utils/wasmPack.js';
+    import { finalizeVocabulary } from './src/utils/wordAnalysis.js';
+
+    await initWasm();
+    assert.equal(isWasmReady(), true, 'WASM must be ready');
+
+    const prevSelf = globalThis.self;
+    const posted = [];
+    globalThis.self = { postMessage: (msg) => posted.push(msg) };
+    await import('./src/workers/analyzer.worker.js');
+
+    async function runWorkerPacked(messages, participants, analysisOptions) {
+      posted.length = 0;
+      const packed = packAnalyzeMessages(messages);
+      await globalThis.self.onmessage({
+        data: {
+          id: 1,
+          type: 'ANALYZE_PACKED',
+          payload: { stats: packed.stats, vocabulary: packed.vocabulary, participants, analysisOptions },
+        },
+      });
+      assert.equal(posted.length, 1);
+      assert.equal(posted[0].type, 'SUCCESS', posted[0].error);
+      return {
+        stats: posted[0].result.stats,
+        vocabulary: finalizeVocabulary(posted[0].result.vocabulary),
+      };
+    }
+
+    function runRawWasm(messages, participants, options = {}) {
+      const partNames = participants.map((p) => (typeof p === 'string' ? p : p?.name)).filter(Boolean);
+      return wasmCore.calculate_conversation_stats(
+        messages,
+        partNames,
+        options.initiatorResetHour,
+        options.maxResponseHours,
+        options.excludeReactions,
+      );
+    }
+
+    const mode = process.env.TEST_TZ_CASE;
+    if (mode === 'casablanca') {
+      assert.equal(new Date('2024-02-01T12:00:00Z').getTimezoneOffset(), -60, 'Casablanca Feb offset');
+      assert.equal(new Date('2024-03-20T23:30:00Z').getTimezoneOffset(), 0, 'Casablanca Ramadan offset');
+      assert.equal(new Date('2024-05-01T12:00:00Z').getTimezoneOffset(), -60, 'Casablanca May offset');
+      const msgs = [
+        { sender_name: 'A', content: 'feb', timestamp_ms: Date.parse('2024-02-01T12:00:00Z') },
+        { sender_name: 'B', content: 'ramadan', timestamp_ms: Date.parse('2024-03-20T23:30:00Z') },
+        { sender_name: 'A', content: 'may', timestamp_ms: Date.parse('2024-05-01T12:00:00Z') },
+      ];
+      const js = calculateConversationStatsJs(msgs, ['A', 'B']);
+      const packed = calculateConversationStatsWasm(msgs, ['A', 'B']);
+      const raw = runRawWasm(msgs, ['A', 'B']);
+      const worker = (await runWorkerPacked(msgs, ['A', 'B'])).stats;
+      for (const [label, res] of [['js', js], ['packed', packed], ['raw', raw], ['worker', worker]]) {
+        assert.deepEqual(res.timelineDailyActive.map((d) => d.key), ['2024-02-01', '2024-03-20', '2024-05-01'], label);
+        assert.equal(res.hourlyDistribution.B.evening, 1, label + ' B evening');
+      }
+    } else if (mode === 'newyork') {
+      assert.equal(new Date('2025-03-09T03:00:00Z').getTimezoneOffset(), 300, 'NY EST offset');
+      assert.equal(new Date('2025-03-09T07:15:00Z').getTimezoneOffset(), 240, 'NY EDT offset');
+      assert.equal(new Date('2025-11-02T05:30:00Z').getTimezoneOffset(), 240, 'NY fallback EDT offset');
+      assert.equal(new Date('2025-11-02T06:30:00Z').getTimezoneOffset(), 300, 'NY fallback EST offset');
+      const springMsgs = [
+        { sender_name: 'A', content: 'eve', timestamp_ms: Date.parse('2025-03-09T03:00:00Z') }, // Mar 8 22:00 EST
+        { sender_name: 'B', content: 'start', timestamp_ms: Date.parse('2025-03-09T07:15:00Z') }, // Mar 9 03:15 EDT
+        { sender_name: 'C', content: 'later', timestamp_ms: Date.parse('2025-03-09T08:00:00Z') }, // Mar 9 04:00 EDT
+      ];
+      const js = calculateConversationStatsJs(springMsgs, ['A', 'B', 'C']);
+      const packed = calculateConversationStatsWasm(springMsgs, ['A', 'B', 'C']);
+      const raw = runRawWasm(springMsgs, ['A', 'B', 'C']);
+      const worker = (await runWorkerPacked(springMsgs, ['A', 'B', 'C'])).stats;
+      for (const [label, res] of [['js', js], ['packed', packed], ['raw', raw], ['worker', worker]]) {
+        assert.equal(res.initiatorStats.totalSessions, 2, label + ' sessions');
+        assert.equal(res.initiatorStats.byParticipant.A.count, 1, label + ' A init');
+        assert.equal(res.initiatorStats.byParticipant.B.count, 1, label + ' B init');
+        assert.equal(res.initiatorStats.byParticipant.C.count, 0, label + ' C init');
+        assert.equal(res.participantStats.B.avgResponseMinutes, 255, label + ' B real elapsed resp');
+        assert.equal(res.participantStats.C.avgResponseMinutes, 45, label + ' C real elapsed resp');
+      }
+
+      // Fall-back repeated 01:xx hour (both < reset 3 -> same Mar/Nov cycle)
+      const fallbackMsgs = [
+        { sender_name: 'A', content: 'first', timestamp_ms: Date.parse('2025-11-02T05:30:00Z') }, // 01:30 EDT
+        { sender_name: 'B', content: 'second', timestamp_ms: Date.parse('2025-11-02T06:30:00Z') }, // 01:30 EST
+        { sender_name: 'C', content: 'after', timestamp_ms: Date.parse('2025-11-02T08:05:00Z') }, // 03:05 EST
+      ];
+      const fbPacked = calculateConversationStatsWasm(fallbackMsgs, ['A', 'B', 'C']);
+      const fbJs = calculateConversationStatsJs(fallbackMsgs, ['A', 'B', 'C']);
+      assert.equal(fbJs.initiatorStats.totalSessions, 2);
+      assert.equal(fbJs.initiatorStats.byParticipant.A.count, 1);
+      assert.equal(fbJs.initiatorStats.byParticipant.C.count, 1);
+      assert.equal(fbJs.participantStats.B.avgResponseMinutes, 60);
+      assert.deepStrictEqual(fbPacked, fbJs);
+
+      // Custom reset hour 0
+      const reset0 = { initiatorResetHour: 0 };
+      const r0Msgs = [
+        { sender_name: 'A', content: 'mid', timestamp_ms: Date.parse('2025-03-09T05:30:00Z') }, // Mar 9 00:30 EST
+        { sender_name: 'B', content: 'after', timestamp_ms: Date.parse('2025-03-09T07:15:00Z') }, // Mar 9 03:15 EDT
+      ];
+      assert.equal(calculateConversationStatsJs(r0Msgs, ['A', 'B'], reset0).initiatorStats.totalSessions, 1);
+      assert.equal(calculateConversationStatsWasm(r0Msgs, ['A', 'B'], reset0).initiatorStats.totalSessions, 1);
+      assert.equal(runRawWasm(r0Msgs, ['A', 'B'], reset0).initiatorStats.totalSessions, 1);
+    } else if (mode === 'hochiminh') {
+      assert.equal(new Date('2026-03-08T02:00:00Z').getTimezoneOffset(), -420, 'VN offset');
+      const vnMsgs = [
+        { sender_name: 'A', content: 'late', timestamp_ms: Date.parse('2026-03-07T19:55:00Z') }, // Mar 8 02:55 +07
+        { sender_name: 'B', content: 'morning', timestamp_ms: Date.parse('2026-03-07T20:05:00Z') }, // Mar 8 03:05 +07
+        { sender_name: 'A', content: 'nextyear', timestamp_ms: Date.parse('2027-03-08T02:00:00Z') },
+      ];
+      const js = calculateConversationStatsJs(vnMsgs, ['A', 'B']);
+      const packed = calculateConversationStatsWasm(vnMsgs, ['A', 'B']);
+      const raw = runRawWasm(vnMsgs, ['A', 'B']);
+      const worker = (await runWorkerPacked(vnMsgs, ['A', 'B'])).stats;
+      for (const [label, res] of [['js', js], ['packed', packed], ['raw', raw], ['worker', worker]]) {
+        assert.equal(res.initiatorStats.totalSessions, 3, label);
+        assert.deepEqual(res.timelineDailyActive.map((d) => d.key), ['2026-03-08', '2027-03-08'], label);
+      }
+    }
+    globalThis.self = prevSelf;
+  `;
+
+  for (const [tz, mode] of [
+    ['Africa/Casablanca', 'casablanca'],
+    ['America/New_York', 'newyork'],
+    ['Asia/Ho_Chi_Minh', 'hochiminh'],
+  ]) {
+    await t.test(`${tz} (${mode})`, () => {
+      execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+        env: { ...process.env, TZ: tz, TEST_TZ_CASE: mode },
+        stdio: 'pipe',
+      });
+    });
+  }
+});
+
+test('system message detection anchors full notices without dropping ordinary sentences', async () => {
+  const { initWasm } = await import('./src/wasm/loader.js');
+  const { isSystemMessageText, isSystemMessageTextJs, analyzeVocabularyJs, analyzeVocabularyWasm } = await import('./src/utils/wordAnalysis.js');
+  await initWasm();
+
+  const realNotices = [
+    'Đã gửi một hình ảnh',
+    'Bạn đã gửi một file đính kèm.',
+    'Lan đã gửi một video.',
+    'Sent an attachment',
+    'You sent a photo.',
+    'Cuộc gọi video đã kết thúc',
+    'Cuộc gọi thoại bị nhỡ',
+    'Lan đã bỏ lỡ cuộc gọi video.',
+    'Video call ended',
+    'You missed a video call.',
+    'This message was unsent',
+    'Tin nhắn đã bị thu hồi',
+    'Reacted ❤️ to your message',
+    'Liked a message',
+    'Đã thích một tin nhắn',
+    '',
+  ];
+  for (const text of realNotices) {
+    assert.equal(isSystemMessageTextJs(text), true, `JS should match system notice: ${text}`);
+    assert.equal(isSystemMessageText(text), true, `WASM should match system notice: ${text}`);
+  }
+
+  const ordinaryTexts = [
+    'Mai nhắc tớ về cuộc gọi video với Lan nhé!',
+    'I sent a photo last night. Did you see it?',
+    'Hôm qua, tớ đã gửi một hình ảnh.',
+    'Sao tin nhắn đã bị thu hồi rồi nhỉ?',
+    'I saw this message was unsent before I read it',
+    'Chào buổi sáng nhé! Cuộc gọi video với Lan vui lắm 😊',
+    'She reacted angrily to your message yesterday',
+    'He said liked a message',
+  ];
+  for (const text of ordinaryTexts) {
+    assert.equal(isSystemMessageTextJs(text), false, `JS must keep ordinary text: ${text}`);
+    assert.equal(isSystemMessageText(text), false, `WASM must keep ordinary text: ${text}`);
+  }
+
+  const sample = [
+    { content: 'Mai nhắc tớ về cuộc gọi video với Lan nhé!' },
+    { content: 'I sent a photo last night. Did you see it?' },
+    { content: 'Cuộc gọi video đã kết thúc' },
+  ];
+  const jsVocab = analyzeVocabularyJs(sample);
+  const wasmVocab = analyzeVocabularyWasm(sample);
+  assert.deepStrictEqual(wasmVocab, jsVocab);
+  assert.ok(jsVocab.topWords.some((w) => w.term === 'video'));
+  assert.ok(jsVocab.topWords.some((w) => w.term === 'photo'));
+});
+
 
 
 

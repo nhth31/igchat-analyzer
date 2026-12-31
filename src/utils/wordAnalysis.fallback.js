@@ -1,24 +1,30 @@
 import emojiRegex from 'emoji-regex';
 import { DEFAULT_STOPWORDS, normalizeStopwordToken } from './settings.js';
 
+const NOTICE_NAME_PREFIX = '(?:[\\p{L}\\p{N}._-]+(?:\\s+[\\p{L}\\p{N}._-]+){0,3}\\s+)?';
+
 const SYSTEM_PATTERNS = [
-  /đã gửi một (file đính kèm|tệp đính kèm|hình ảnh|ảnh|video|file|tệp|đoạn ghi âm)/i,
-  /sent (an attachment|a photo|a video|a file|an audio file)/i,
-  /cuộc gọi (video|thoại|âm thanh)/i,
-  /(video|audio|phone) call (started|ended|missed)/i,
-  /tin nhắn đã (bị thu hồi|được gỡ)/i,
-  /this message was unsent/i,
-  /reacted\s+.*to your message/i,
-  /đã bày tỏ cảm xúc\s+.*về tin nhắn của bạn/i,
-  /liked a message/i,
-  /đã thích một tin nhắn/i,
-  /đã phản ứng\s+.*với tin nhắn của bạn/i,
+  new RegExp(`^${NOTICE_NAME_PREFIX}đã gửi một (?:file đính kèm|tệp đính kèm|hình ảnh|ảnh|video|file|tệp|đoạn ghi âm|nhãn dán|sticker)\\.?$`, 'iu'),
+  new RegExp(`^${NOTICE_NAME_PREFIX}sent (?:an attachment|a photo|a video|a file|an audio file|a sticker)\\.?$`, 'iu'),
+  /^cuộc gọi (?:video|thoại|âm thanh)(?: (?:đã bắt đầu|đã kết thúc|bị nhỡ|nhỡ))?\.?$/iu,
+  new RegExp(`^${NOTICE_NAME_PREFIX}(?:đã bỏ lỡ|đã nhỡ|đã bắt đầu|đã kết thúc|đã gọi) (?:một )?cuộc gọi (?:video|thoại|âm thanh)\\.?$`, 'iu'),
+  /^(?:video|audio|phone) call (?:started|ended|missed)\.?$/iu,
+  new RegExp(`^${NOTICE_NAME_PREFIX}(?:missed|started|ended) (?:(?:a|an) )?(?:video|audio|phone) call\\.?$`, 'iu'),
+  /^tin nhắn đã (?:bị thu hồi|được gỡ)\.?$/iu,
+  /^this message was unsent\.?$/iu,
+  /^reacted\s+(?:.+\s+)?to your message\.?$/iu,
+  /^đã bày tỏ cảm xúc\s+(?:.+\s+)?về tin nhắn của bạn\.?$/iu,
+  /^đã phản ứng\s+(?:.+\s+)?với tin nhắn của bạn\.?$/iu,
+  /^liked a message\.?$/iu,
+  /^đã thích một tin nhắn\.?$/iu,
 ];
 
 const STOPWORDS = new Set(DEFAULT_STOPWORDS);
 
 const WORD_PATTERN = /[\p{L}\p{M}\p{N}]+/gu;
-const EMOJI_PATTERN = emojiRegex();
+// Consume trailing VS16/VS15 so emoji-regex cannot leave U+FE0F behind as a word token (keep base flags, no 'u').
+const BASE_EMOJI_PATTERN = emojiRegex();
+const EMOJI_PATTERN = new RegExp(`(?:${BASE_EMOJI_PATTERN.source})[\\uFE0F\\uFE0E]?`, BASE_EMOJI_PATTERN.flags);
 const TOP_LIMIT = 20;
 
 export function isSystemMessageTextJs(text) {
