@@ -639,8 +639,8 @@ function applyMediaSlotChoices(existing, slots, slotResults) {
   return next;
 }
 
-async function reconcileMediaUpgrades(db, conversationId, state, targetUris = null, existingMediaKeys = null) {
-  if (!state || state.entries.size === 0) return;
+async function reconcileMediaUpgrades(db, conversationId, state, targetUris, existingMediaKeys) {
+  if (!state || state.entries.size === 0 || existingMediaKeys.size === 0) return;
   let candidateIds;
   if (targetUris !== null) {
     candidateIds = new Set();
@@ -654,32 +654,27 @@ async function reconcileMediaUpgrades(db, conversationId, state, targetUris = nu
     candidateIds = state.entries.keys();
   }
 
-  let targetIds = candidateIds;
-  if (existingMediaKeys) {
-    targetIds = [];
-    for (const id of candidateIds) {
-      const entry = state.entries.get(id);
-      if (!entry) continue;
-      let hasExisting = false;
-      for (const slotMap of entry.values()) {
-        for (const candidates of slotMap.values()) {
-          if (targetUris !== null && !candidates.some((uri) => targetUris.has(uri))) continue;
-          if (candidates.some((uri) => existingMediaKeys.has(mediaId(conversationId, uri)))) {
-            hasExisting = true;
-            break;
-          }
+  const targetIds = [];
+  for (const id of candidateIds) {
+    const entry = state.entries.get(id);
+    if (!entry) continue;
+    let hasExisting = false;
+    for (const slotMap of entry.values()) {
+      for (const candidates of slotMap.values()) {
+        if (targetUris !== null && !candidates.some((uri) => targetUris.has(uri))) continue;
+        if (candidates.some((uri) => existingMediaKeys.has(mediaId(conversationId, uri)))) {
+          hasExisting = true;
+          break;
         }
-        if (hasExisting) break;
       }
-      if (hasExisting) targetIds.push(id);
+      if (hasExisting) break;
     }
-    if (targetIds.length === 0) return;
+    if (hasExisting) targetIds.push(id);
   }
+  if (targetIds.length === 0) return;
 
-  const stores = existingMediaKeys ? 'messages' : ['messages', 'media'];
-  await runTransactionOnDb(db, stores, 'readwrite', (transaction, abortWith) => {
+  await runTransactionOnDb(db, 'messages', 'readwrite', (transaction, abortWith) => {
     const messagesStore = transaction.objectStore('messages');
-    const mediaStore = existingMediaKeys ? null : transaction.objectStore('media');
     for (const id of targetIds) {
       const entry = state.entries.get(id);
       if (!entry) continue;
@@ -704,36 +699,11 @@ async function reconcileMediaUpgrades(db, conversationId, state, targetUris = nu
         }
         if (slots.length === 0) return;
 
-        if (existingMediaKeys) {
-          const slotResults = slots.map((slot) =>
-            slot.candidates.map((uri) => existingMediaKeys.has(mediaId(conversationId, uri))),
-          );
-          const next = applyMediaSlotChoices(existing, slots, slotResults);
-          if (next) safePut(transaction, messagesStore, next, abortWith);
-          return;
-        }
-
-        let remainingChecks = 0;
-        const slotResults = slots.map((slot) => new Array(slot.candidates.length).fill(false));
-        for (const slot of slots) remainingChecks += slot.candidates.length;
-
-        const finishChecks = () => {
-          remainingChecks -= 1;
-          if (remainingChecks > 0) return;
-          const next = applyMediaSlotChoices(existing, slots, slotResults);
-          if (next) safePut(transaction, messagesStore, next, abortWith);
-        };
-
-        for (let s = 0; s < slots.length; s += 1) {
-          const { candidates } = slots[s];
-          for (let c = 0; c < candidates.length; c += 1) {
-            const keyReq = mediaStore.getKey(mediaId(conversationId, candidates[c]));
-            keyReq.onsuccess = () => {
-              slotResults[s][c] = keyReq.result !== undefined;
-              finishChecks();
-            };
-          }
-        }
+        const slotResults = slots.map((slot) =>
+          slot.candidates.map((uri) => existingMediaKeys.has(mediaId(conversationId, uri))),
+        );
+        const next = applyMediaSlotChoices(existing, slots, slotResults);
+        if (next) safePut(transaction, messagesStore, next, abortWith);
       };
     }
   });
@@ -891,7 +861,12 @@ export async function openImportSession(seedErrors = []) {
     async saveConversation(conversation) {
       const pending = pendingMediaUpgrades.get(conversation.id);
       if (pending?.entries.size) {
-        await reconcileMediaUpgrades(db, conversation.id, pending, null, mediaKeys.get(conversation.id) || null);
+        let existingKeys = mediaKeys.get(conversation.id);
+        if (!existingKeys) {
+          existingKeys = await loadExistingKeys(db, 'media', 'conversationId', conversation.id);
+          mediaKeys.set(conversation.id, existingKeys);
+        }
+        await reconcileMediaUpgrades(db, conversation.id, pending, null, existingKeys);
       }
       pendingMediaUpgrades.delete(conversation.id);
       await persistConversation(db, conversation, trackedConversations, summary);

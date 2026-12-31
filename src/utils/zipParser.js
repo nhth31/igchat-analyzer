@@ -3,7 +3,10 @@ import { fixEncoding } from './encoding.js';
 
 const MESSAGE_CATEGORIES = '(?:inbox|message_requests|filtered_threads|archived_threads|e2ee_cutover)';
 const MESSAGE_PATH = new RegExp(`(?:^|/)messages/(${MESSAGE_CATEGORIES})/(.+)/(message_\\d+\\.json)$`, 'i');
-const ROOT_FOLDER_PATTERN = new RegExp(`^(.*?)(?:^|/)((?:your_instagram_activity/)?messages/${MESSAGE_CATEGORIES}/[^/]+)$`, 'i');
+const ARCHIVE_ROOT_PATTERN = new RegExp(
+  `^(.*)(?:^|/)((?:your_instagram_activity/)?messages/(?:${MESSAGE_CATEGORIES}|photos|stickers_used)(?:/.*)?)$`,
+  'i',
+);
 const MEDIA_FIELDS = ['photos', 'videos', 'audio_files', 'files'];
 const MEDIA_CONCURRENCY = 6;
 export const DEFAULT_MEDIA_BATCH_SIZE = 8;
@@ -57,6 +60,12 @@ function baseName(path) {
   return idx >= 0 ? path.slice(idx + 1) : path;
 }
 
+function getArchiveRoot(folderPath) {
+  const match = normalizePath(folderPath).match(ARCHIVE_ROOT_PATTERN);
+  if (!match) return '';
+  return match[1].replace(/\/+$/, '').replace(/(?:^|\/)your_instagram_activity$/i, '');
+}
+
 function resolveMediaEntry(zip, filesByBasename, conversationPaths, uri) {
   const normalizedUri = normalizePath(uri);
   if (!normalizedUri) return null;
@@ -72,8 +81,7 @@ function resolveMediaEntry(zip, filesByBasename, conversationPaths, uri) {
 
   for (const normalizedFolder of folders) {
     folderDirectPaths.push(`${normalizedFolder}/${normalizedUri}`);
-    const rootMatch = normalizedFolder.match(ROOT_FOLDER_PATTERN);
-    const archiveRoot = rootMatch ? rootMatch[1].replace(/\/+$/, '') : '';
+    const archiveRoot = getArchiveRoot(normalizedFolder);
     if (archiveRoot && !archiveRoots.has(archiveRoot)) {
       archiveRoots.add(archiveRoot);
       rootDirectPaths.push(`${archiveRoot}/${normalizedUri}`);
@@ -202,11 +210,6 @@ function indexArchive(zip) {
   return { filesByConversation, filesByBasename };
 }
 
-function getArchiveRoot(folderPath) {
-  const match = normalizePath(folderPath).match(/^(.*?)(?:^|\/)((?:your_instagram_activity\/)?messages\/.*)$/i);
-  return match ? match[1].replace(/\/+$/, '') : '';
-}
-
 async function readConversation(group, zip, filesByBasename, errors) {
   const orderedEntries = group.entries.sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true }));
   const conversation = {
@@ -258,9 +261,8 @@ async function readConversation(group, zip, filesByBasename, errors) {
     let storagePath = uri;
     if (isMerged && (!isCanonicalMetaPath || commonArchiveRoot === null)) {
       const entryPath = normalizePath(zipEntry.name);
-      const prefix = commonArchiveRoot ? `${commonArchiveRoot}/` : '';
-      storagePath = commonArchiveRoot !== null && entryPath.startsWith(prefix)
-        ? (prefix ? entryPath.slice(prefix.length) : entryPath)
+      storagePath = commonArchiveRoot && entryPath.startsWith(`${commonArchiveRoot}/`)
+        ? entryPath.slice(commonArchiveRoot.length + 1)
         : entryPath;
       item.uri = storagePath;
     }

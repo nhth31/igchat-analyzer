@@ -2044,6 +2044,51 @@ test('parseMetaZip keeps canonical Meta media URIs distinct across wrapped and u
     'ig_messages/messages/inbox/duo_igmix/photos/missing.jpg',
   );
   assert.equal(igMixMissParsed.errors.some((e) => e.category === 'media'), true);
+
+  // Standalone "messages/" wrapper directory segments must still compute the last Meta root
+  const nestedWrapArchive = await makeArchive(async (zip) => {
+    zip.file('backup/messages/export1/messages/inbox/duo_m/message_1.json', JSON.stringify({
+      title: 'Nested', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'A', timestamp_ms: 1000, content: 'e1', photos: [{ uri: 'messages/inbox/duo_m/photos/1.jpg' }] }],
+    }));
+    zip.file('backup/messages/export1/messages/inbox/duo_m/photos/1.jpg', Uint8Array.from([1, 2]));
+    zip.file('backup/messages/export2/messages/e2ee_cutover/duo_m/message_1.json', JSON.stringify({
+      title: 'duo_m', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'B', timestamp_ms: 2000, content: 'e2', photos: [{ uri: 'messages/inbox/duo_m/photos/1.jpg' }] }],
+    }));
+    zip.file('backup/messages/export2/messages/inbox/duo_m/photos/1.jpg', Uint8Array.from([3, 4, 5]));
+  });
+  const nestedParsed = await parseMetaZip(nestedWrapArchive);
+  assert.equal(nestedParsed.errors.length, 0);
+  assert.equal(nestedParsed.media.length, 2);
+  const e1Uri = nestedParsed.conversations[0].messages.find((m) => m.content === 'e1').photos[0].uri;
+  const e2Uri = nestedParsed.conversations[0].messages.find((m) => m.content === 'e2').photos[0].uri;
+  assert.notEqual(e1Uri, e2Uri);
+  assert.equal(nestedParsed.media.find((m) => m.path === e1Uri).blob.size, 2);
+  assert.equal(nestedParsed.media.find((m) => m.path === e2Uri).blob.size, 3);
+
+  const nestedMissArchive = await makeArchive(async (zip) => {
+    zip.file('messages/old/messages/inbox/duo_m2/message_1.json', JSON.stringify({
+      title: 'Nested Miss', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'A', timestamp_ms: 1000, content: 'old', photos: [{ uri: 'messages/inbox/duo_m2/photos/missing.jpg' }] }],
+    }));
+    zip.file('backup/messages/e2ee_cutover/duo_m2/message_1.json', JSON.stringify({
+      title: 'duo_m2', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'B', timestamp_ms: 2000, content: 'b', photos: [{ uri: 'messages/photos/shared.jpg' }] }],
+    }));
+    zip.file('messages/photos/shared.jpg', Uint8Array.from([9, 9]));
+  });
+  const nestedMissParsed = await parseMetaZip(nestedMissArchive);
+  assert.equal(
+    nestedMissParsed.conversations[0].messages.find((m) => m.content === 'old').photos[0].uri,
+    'messages/old/messages/inbox/duo_m2/photos/missing.jpg',
+  );
+  assert.equal(
+    nestedMissParsed.conversations[0].messages.find((m) => m.content === 'b').photos[0].uri,
+    'backup/messages/photos/shared.jpg',
+  );
+  assert.equal(nestedMissParsed.media.length, 0);
+  assert.equal(nestedMissParsed.errors.filter((e) => e.category === 'media').length, 2);
 });
 
 test('reimporting duplicate messages updates explicit reactions and preserves them when omitted', async () => {
