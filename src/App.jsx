@@ -386,14 +386,18 @@ export default function App() {
     return () => { active = false; };
   }, [selectedId, messagesVersion]);
 
-  const finalizeImport = async (result) => {
-    setImportSummary(result);
+  const reloadConversations = async () => {
     const saved = await getConversations();
     setConversations(saved);
     setSelectedId((current) => current && saved.some((conversation) => conversation.id === current)
       ? current
       : saved[0]?.id || null);
     setMessagesVersion((version) => version + 1);
+  };
+
+  const finalizeImport = async (result) => {
+    setImportSummary(result);
+    await reloadConversations();
     // Ask the browser to keep this data out of automatic eviction.
     await requestPersistentStorage();
     await refreshStorageInfo();
@@ -417,16 +421,7 @@ export default function App() {
       return true;
     } catch (error) {
       setImportError(error?.message || translate(languageRef.current, 'app.errorImportFallback'));
-      await Promise.allSettled([
-        getConversations().then((saved) => {
-          setConversations(saved);
-          setSelectedId((current) => current && saved.some((conversation) => conversation.id === current)
-            ? current
-            : saved[0]?.id || null);
-          setMessagesVersion((version) => version + 1);
-        }),
-        refreshStorageInfo(),
-      ]);
+      await Promise.allSettled([reloadConversations(), refreshStorageInfo()]);
       return false;
     } finally {
       writeLockRef.current = false;

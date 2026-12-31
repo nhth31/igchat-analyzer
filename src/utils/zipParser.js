@@ -67,21 +67,24 @@ function resolveMediaEntry(zip, filesByBasename, conversationPaths, uri) {
   const strippedUri = normalizedUri.replace(/^your_instagram_activity\//i, '');
 
   const archiveRoots = new Set();
-  const directPaths = [normalizedUri];
-  if (strippedUri !== normalizedUri) directPaths.push(strippedUri);
+  const folderDirectPaths = [];
+  const rootDirectPaths = [];
 
   for (const normalizedFolder of folders) {
-    directPaths.push(`${normalizedFolder}/${normalizedUri}`);
+    folderDirectPaths.push(`${normalizedFolder}/${normalizedUri}`);
     const rootMatch = normalizedFolder.match(ROOT_FOLDER_PATTERN);
     const archiveRoot = rootMatch ? rootMatch[1].replace(/\/+$/, '') : '';
     if (archiveRoot && !archiveRoots.has(archiveRoot)) {
       archiveRoots.add(archiveRoot);
-      directPaths.push(`${archiveRoot}/${normalizedUri}`);
+      rootDirectPaths.push(`${archiveRoot}/${normalizedUri}`);
       if (strippedUri !== normalizedUri) {
-        directPaths.push(`${archiveRoot}/${strippedUri}`);
+        rootDirectPaths.push(`${archiveRoot}/${strippedUri}`);
       }
     }
   }
+
+  const directPaths = [...folderDirectPaths, ...rootDirectPaths, normalizedUri];
+  if (strippedUri !== normalizedUri) directPaths.push(strippedUri);
 
   for (const candidatePath of directPaths) {
     const direct = zip.files[candidatePath];
@@ -241,7 +244,7 @@ async function readConversation(group, zip, filesByBasename, errors) {
     if (!zipEntry) return;
 
     let storagePath = uri;
-    if (isMerged && !isCanonicalMetaPath) {
+    if (isMerged && (!isCanonicalMetaPath || commonArchiveRoot === null)) {
       const entryPath = normalizePath(zipEntry.name);
       const prefix = commonArchiveRoot ? `${commonArchiveRoot}/` : '';
       storagePath = commonArchiveRoot !== null && entryPath.startsWith(prefix)

@@ -1948,6 +1948,40 @@ test('parseMetaZip preserves both entries when a merged archive mixes wrapped an
   assert.equal(unwrappedMsg.photos[0].uri, 'messages/inbox/duo_mix/photos/1.jpg');
 });
 
+test('parseMetaZip keeps canonical Meta media URIs distinct across wrapped and unwrapped mixed roots', async () => {
+  const { parseMetaZip } = await import('./src/utils/zipParser.js');
+  const archive = await makeArchive(async (zip) => {
+    zip.file('backup_root/messages/inbox/duo_cmix/message_1.json', JSON.stringify({
+      title: 'Canonical Mixed',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'A', timestamp_ms: 1000, content: 'wrapped', photos: [{ uri: 'messages/inbox/duo_cmix/photos/1.jpg' }] },
+      ],
+    }));
+    zip.file('backup_root/messages/inbox/duo_cmix/photos/1.jpg', Uint8Array.from([1, 2]));
+    zip.file('messages/inbox/duo_cmix/message_1.json', JSON.stringify({
+      title: 'duo_cmix',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'B', timestamp_ms: 2000, content: 'unwrapped', photos: [{ uri: 'messages/inbox/duo_cmix/photos/1.jpg' }] },
+      ],
+    }));
+    zip.file('messages/inbox/duo_cmix/photos/1.jpg', Uint8Array.from([3, 4, 5]));
+  });
+
+  const parsed = await parseMetaZip(archive);
+  assert.equal(parsed.errors.length, 0);
+  assert.equal(parsed.media.length, 2);
+  const wrappedMsg = parsed.conversations[0].messages.find((m) => m.content === 'wrapped');
+  const unwrappedMsg = parsed.conversations[0].messages.find((m) => m.content === 'unwrapped');
+  assert.equal(wrappedMsg.photos[0].uri, 'backup_root/messages/inbox/duo_cmix/photos/1.jpg');
+  assert.equal(unwrappedMsg.photos[0].uri, 'messages/inbox/duo_cmix/photos/1.jpg');
+  const wrappedBlob = parsed.media.find((m) => m.path === wrappedMsg.photos[0].uri)?.blob;
+  const unwrappedBlob = parsed.media.find((m) => m.path === unwrappedMsg.photos[0].uri)?.blob;
+  assert.equal(wrappedBlob.size, 2);
+  assert.equal(unwrappedBlob.size, 3);
+});
+
 test('reimporting duplicate messages updates explicit reactions and preserves them when omitted', async () => {
   const { importConversations, getMessages } = await import('./src/services/db.js');
   await deleteTestDatabase();
@@ -2175,6 +2209,24 @@ test('duplicate media candidates keep an earlier valid URI when a later duplicat
     errors: [],
   });
   assert.equal((await getMessages('cand_new'))[0].photos[0].uri, validUri);
+
+  // Same-batch A -> B -> A when both blobs exist picks the last duplicate (A)
+  const uriA = 'messages/inbox/cand_aba/photos/x.jpg';
+  const uriB = 'other/cand_aba/photos/x.jpg';
+  await importConversations({
+    conversations: [{
+      id: 'cand_aba', folderName: 'cand_aba', title: 'ABA', participants,
+      messages: [msgWith(uriA), msgWith(uriB), msgWith(uriA)],
+      sourcePath: 'messages/inbox/cand_aba', messageCount: 3, lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null, source: 'zip',
+    }],
+    media: [
+      { conversationId: 'cand_aba', path: uriA, blob: new Blob(['a']), mimeType: 'image/jpeg' },
+      { conversationId: 'cand_aba', path: uriB, blob: new Blob(['bb']), mimeType: 'image/jpeg' },
+    ],
+    errors: [],
+  });
+  assert.equal((await getMessages('cand_aba'))[0].photos[0].uri, uriA);
   await deleteTestDatabase();
 });
 
@@ -2288,6 +2340,7 @@ test('multi-batch imports scan index.count only on first batch and saveConversat
       }
       assert.equal(messageGetCalls, 0);
       await s2.saveConversation(dupConv);
+      assert.equal(messageGetCalls, 0, 'saveConversation should skip missing-media message reads when mediaKeys is loaded');
     } finally {
       s2.close();
     }
