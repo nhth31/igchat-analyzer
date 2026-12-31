@@ -2,6 +2,7 @@ export const DB_NAME = 'IgChatAnalyzerDB';
 export const DB_VERSION = 2;
 const BATCH_SIZE = 2000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const MEDIA_FIELDS = ['photos', 'videos', 'audio_files', 'files'];
 
 let dbPromise = null;
 
@@ -249,25 +250,79 @@ function scheduleConversationMetadataUpdate(transaction, conversation, trackedCo
   };
 }
 
-function persistMessageBatch(db, conversation, messages, existingKeys, trackedConversations, summary) {
+function hasExplicitReactions(message) {
+  return Boolean(message && Object.hasOwn(message, 'reactions') && Array.isArray(message.reactions));
+}
+
+function reactionsEqual(left, right) {
+  if (left === right) return true;
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i];
+    const b = right[i];
+    if (a === b) continue;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    if (
+      a.reaction !== b.reaction
+      || a.actor !== b.actor
+      || a.timestamp !== b.timestamp
+      || a.sticker_reaction?.uri !== b.sticker_reaction?.uri
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hasMediaReferences(message) {
+  return MEDIA_FIELDS.some((field) => Array.isArray(message?.[field]) && message[field].length > 0);
+}
+
+function mergeMutableIncoming(target, incoming) {
+  if (hasExplicitReactions(incoming)) {
+    target.reactions = incoming.reactions;
+  }
+  for (const field of MEDIA_FIELDS) {
+    if (Array.isArray(incoming?.[field]) && incoming[field].length > 0) {
+      target[field] = incoming[field];
+    }
+  }
+}
+
+function persistMessageBatch(db, conversation, messages, existingKeys, trackedConversations, pendingMediaUpgrades, summary) {
   const conversationId = conversation.id;
-  const records = [];
-  const batchKeys = [];
-  const seenInBatch = new Set();
+  const pendingById = new Map();
+  const reactionUpdates = new Map();
   let duplicates = 0;
 
   for (const message of messages) {
     const id = generateMessageKey(conversationId, message);
-    if (seenInBatch.has(id) || existingKeys.has(id)) {
+    if (pendingById.has(id)) {
       duplicates += 1;
+      mergeMutableIncoming(pendingById.get(id), message);
       continue;
     }
-    seenInBatch.add(id);
-    batchKeys.push(id);
-    records.push({ ...message, id, conversationId });
+    if (existingKeys.has(id)) {
+      duplicates += 1;
+      if (hasExplicitReactions(message)) {
+        reactionUpdates.set(id, message.reactions);
+      }
+      if (hasMediaReferences(message)) {
+        let convQueue = pendingMediaUpgrades.get(conversationId);
+        if (!convQueue) {
+          convQueue = new Map();
+          pendingMediaUpgrades.set(conversationId, convQueue);
+        }
+        const prev = convQueue.get(id);
+        if (prev) mergeMutableIncoming(prev, message);
+        else convQueue.set(id, { ...message });
+      }
+      continue;
+    }
+    pendingById.set(id, { ...message, id, conversationId });
   }
 
-  if (records.length === 0) {
+  if (pendingById.size === 0 && reactionUpdates.size === 0) {
     summary.duplicates += duplicates;
     return Promise.resolve();
   }
@@ -275,19 +330,93 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
   const transactionCounts = { conversationsImported: 0, conversationsUpdated: 0 };
   return runTransactionOnDb(db, ['messages', 'conversations'], 'readwrite', (transaction) => {
     const store = transaction.objectStore('messages');
-    for (const record of records) {
+    for (const record of pendingById.values()) {
       store.put(record);
     }
+    for (const [id, reactions] of reactionUpdates) {
+      const getReq = store.get(id);
+      getReq.onsuccess = () => {
+        const existing = getReq.result;
+        if (!existing || reactionsEqual(existing.reactions, reactions)) return;
+        store.put({ ...existing, reactions });
+      };
+    }
     scheduleConversationMetadataUpdate(transaction, conversation, trackedConversations, transactionCounts);
-    return records.length;
+    return pendingById.size;
   }).then((committedCount) => {
-    for (const key of batchKeys) existingKeys.add(key);
+    for (const key of pendingById.keys()) existingKeys.add(key);
     trackedConversations.add(conversationId);
     summary.messagesImported += committedCount;
     summary.duplicates += duplicates;
     summary.conversationsImported += transactionCounts.conversationsImported;
     summary.conversationsUpdated += transactionCounts.conversationsUpdated;
   });
+}
+
+async function reconcileMediaUpgrades(db, conversationId, pendingMap) {
+  if (!pendingMap || pendingMap.size === 0) return;
+  const satisfiedIds = [];
+  await runTransactionOnDb(db, ['messages', 'media'], 'readwrite', (transaction) => {
+    const messagesStore = transaction.objectStore('messages');
+    const mediaStore = transaction.objectStore('media');
+    for (const [id, incoming] of pendingMap.entries()) {
+      const getReq = messagesStore.get(id);
+      getReq.onsuccess = () => {
+        const existing = getReq.result;
+        if (!existing) {
+          satisfiedIds.push(id);
+          return;
+        }
+        const checks = [];
+        for (const field of MEDIA_FIELDS) {
+          const incomingList = incoming[field];
+          const existingList = existing[field];
+          if (!Array.isArray(incomingList) || !Array.isArray(existingList)) continue;
+          const limit = Math.min(existingList.length, incomingList.length);
+          for (let i = 0; i < limit; i += 1) {
+            const existingUri = typeof existingList[i] === 'string' ? existingList[i] : existingList[i]?.uri;
+            const incomingUri = typeof incomingList[i] === 'string' ? incomingList[i] : incomingList[i]?.uri;
+            if (incomingUri && incomingUri !== existingUri) {
+              checks.push({ field, index: i, incomingUri });
+            }
+          }
+        }
+        if (checks.length === 0) {
+          satisfiedIds.push(id);
+          return;
+        }
+        let remaining = checks.length;
+        let unresolved = 0;
+        const updates = [];
+        for (const check of checks) {
+          const keyReq = mediaStore.getKey(mediaId(conversationId, check.incomingUri));
+          keyReq.onsuccess = () => {
+            if (keyReq.result !== undefined) updates.push(check);
+            else unresolved += 1;
+            remaining -= 1;
+            if (remaining > 0) return;
+            if (updates.length > 0) {
+              const next = { ...existing };
+              const clonedFields = new Set();
+              for (const { field, index, incomingUri } of updates) {
+                if (!clonedFields.has(field)) {
+                  next[field] = [...existing[field]];
+                  clonedFields.add(field);
+                }
+                const prevItem = next[field][index];
+                next[field][index] = typeof prevItem === 'string'
+                  ? incomingUri
+                  : { ...prevItem, uri: incomingUri };
+              }
+              messagesStore.put(next);
+            }
+            if (unresolved === 0) satisfiedIds.push(id);
+          };
+        }
+      };
+    }
+  });
+  for (const id of satisfiedIds) pendingMap.delete(id);
 }
 
 function persistMediaBatch(db, mediaRecords, existingKeys, summary) {
@@ -396,6 +525,7 @@ export async function openImportSession(seedErrors = []) {
   const messageKeys = new Map();
   const mediaKeys = new Map();
   const trackedConversations = new Set();
+  const pendingMediaUpgrades = new Map();
 
   return {
     summary,
@@ -411,7 +541,7 @@ export async function openImportSession(seedErrors = []) {
       }
 
       for (const batch of splitBatches(messageList)) {
-        await persistMessageBatch(db, conversation, batch, existingKeys, trackedConversations, summary);
+        await persistMessageBatch(db, conversation, batch, existingKeys, trackedConversations, pendingMediaUpgrades, summary);
       }
     },
 
@@ -427,9 +557,19 @@ export async function openImportSession(seedErrors = []) {
       for (const batch of splitBatches(mediaList)) {
         await persistMediaBatch(db, batch, existingKeys, summary);
       }
+      const pending = pendingMediaUpgrades.get(conversationId);
+      if (pending?.size) {
+        await reconcileMediaUpgrades(db, conversationId, pending);
+        if (pending.size === 0) pendingMediaUpgrades.delete(conversationId);
+      }
     },
 
     async saveConversation(conversation) {
+      const pending = pendingMediaUpgrades.get(conversation.id);
+      if (pending?.size) {
+        await reconcileMediaUpgrades(db, conversation.id, pending);
+        if (pending.size === 0) pendingMediaUpgrades.delete(conversation.id);
+      }
       await persistConversation(db, conversation, trackedConversations, summary);
     },
 
@@ -444,6 +584,7 @@ export async function openImportSession(seedErrors = []) {
       messageKeys.clear();
       mediaKeys.clear();
       trackedConversations.clear();
+      pendingMediaUpgrades.clear();
     },
   };
 }

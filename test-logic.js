@@ -1889,6 +1889,148 @@ test('parseMetaZip strips wrapper root from disambiguated paths on merged wrappe
   );
 });
 
+test('reimporting duplicate messages updates explicit reactions and preserves them when omitted', async () => {
+  const { importConversations, getMessages } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const baseMsg = { sender_name: 'A', timestamp_ms: localStamp(8, 8), content: 'hello' };
+  const makeConv = (msg) => ({
+    id: 'react_chat',
+    folderName: 'react_chat',
+    title: 'Reactions',
+    participants,
+    messages: [msg],
+    sourcePath: 'messages/inbox/react_chat',
+    messageCount: 1,
+    lastTimestamp: msg.timestamp_ms,
+    lastSyncedAt: null,
+    source: 'zip',
+  });
+
+  const first = await importConversations({ conversations: [makeConv(baseMsg)], media: [], errors: [] });
+  assert.equal(first.messagesImported, 1);
+
+  const added = await importConversations({
+    conversations: [makeConv({ ...baseMsg, reactions: [{ reaction: '❤️', actor: 'B' }] })],
+    media: [],
+    errors: [],
+  });
+  assert.equal(added.messagesImported, 0);
+  assert.equal(added.duplicates, 1);
+  assert.deepEqual((await getMessages('react_chat'))[0].reactions, [{ reaction: '❤️', actor: 'B' }]);
+
+  const omitted = await importConversations({ conversations: [makeConv(baseMsg)], media: [], errors: [] });
+  assert.equal(omitted.messagesImported, 0);
+  assert.equal(omitted.duplicates, 1);
+  assert.deepEqual((await getMessages('react_chat'))[0].reactions, [{ reaction: '❤️', actor: 'B' }]);
+
+  const cleared = await importConversations({
+    conversations: [makeConv({ ...baseMsg, reactions: [] })],
+    media: [],
+    errors: [],
+  });
+  assert.equal(cleared.messagesImported, 0);
+  assert.equal(cleared.duplicates, 1);
+  assert.deepEqual((await getMessages('react_chat'))[0].reactions, []);
+  await deleteTestDatabase();
+});
+
+test('reimporting duplicate messages upgrades media URI only when target blob exists', async () => {
+  const { importConversations, getMessages, getMedia } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const baseConv = (uri) => ({
+    id: 'media_upgrade',
+    folderName: 'media_upgrade',
+    title: 'Media Upgrade',
+    participants,
+    messages: [{ sender_name: 'A', timestamp_ms: localStamp(8, 8), photos: [{ uri }] }],
+    sourcePath: 'messages/inbox/media_upgrade',
+    messageCount: 1,
+    lastTimestamp: localStamp(8, 8),
+    lastSyncedAt: null,
+    source: 'zip',
+  });
+
+  // First import: missing relative blob
+  await importConversations({ conversations: [baseConv('photos/one.jpg')], media: [], errors: [] });
+  assert.equal((await getMessages('media_upgrade'))[0].photos[0].uri, 'photos/one.jpg');
+
+  // Second import: upgraded canonical path WITH blob -> updates URI
+  const upgradedPath = 'messages/inbox/media_upgrade/photos/one.jpg';
+  const second = await importConversations({
+    conversations: [baseConv(upgradedPath)],
+    media: [{ conversationId: 'media_upgrade', path: upgradedPath, blob: new Blob(['real']), mimeType: 'image/jpeg' }],
+    errors: [],
+  });
+  assert.equal(second.messagesImported, 0);
+  assert.equal(second.duplicates, 1);
+  assert.equal((await getMessages('media_upgrade'))[0].photos[0].uri, upgradedPath);
+  assert.equal((await getMedia('media_upgrade', upgradedPath)).size, 4);
+
+  // Third import: different path whose blob is MISSING -> keeps valid existing URI
+  const third = await importConversations({
+    conversations: [baseConv('other_prefix/photos/one.jpg')],
+    media: [],
+    errors: [],
+  });
+  assert.equal(third.messagesImported, 0);
+  assert.equal(third.duplicates, 1);
+  assert.equal((await getMessages('media_upgrade'))[0].photos[0].uri, upgradedPath);
+  assert.equal((await getMedia('media_upgrade', upgradedPath)).size, 4);
+  await deleteTestDatabase();
+});
+
+test('same-batch and cross-batch duplicate messages apply latest explicit reactions without double-importing', async () => {
+  const { importConversations, getMessages } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const base = localStamp(8, 1);
+  const filler = Array.from({ length: 2002 }, (_, i) => ({
+    sender_name: 'A',
+    timestamp_ms: base + i * 1000,
+    content: `m-${i}`,
+  }));
+  const target = {
+    sender_name: 'A',
+    timestamp_ms: base,
+    content: 'm-0',
+    reactions: [{ reaction: '😂', actor: 'B' }],
+  };
+  const sameBatchLater = {
+    sender_name: 'A',
+    timestamp_ms: base + 1000,
+    content: 'm-1',
+    reactions: [{ reaction: '🔥', actor: 'B' }],
+  };
+  filler[1] = { ...filler[1], reactions: [{ reaction: '👍', actor: 'B' }] };
+
+  const summary = await importConversations({
+    conversations: [{
+      id: 'batch_dup_react',
+      folderName: 'batch_dup_react',
+      title: 'Batch Dup React',
+      participants,
+      messages: [...filler, sameBatchLater, target],
+      sourcePath: 'messages/inbox/batch_dup_react',
+      messageCount: 2004,
+      lastTimestamp: filler.at(-1).timestamp_ms,
+      lastSyncedAt: null,
+      source: 'zip',
+    }],
+    media: [],
+    errors: [],
+  });
+
+  const stored = await getMessages('batch_dup_react');
+  assert.equal(summary.messagesImported, 2002);
+  assert.equal(summary.duplicates, 2);
+  assert.equal(stored.length, 2002);
+  assert.deepEqual(stored[0].reactions, [{ reaction: '😂', actor: 'B' }]);
+  assert.deepEqual(stored[1].reactions, [{ reaction: '🔥', actor: 'B' }]);
+  await deleteTestDatabase();
+});
+
 test('packAnalyzeMessages encodes UTF-8 in a single pass with exact stats and vocabulary parity', async () => {
   const { packAnalyzeMessages } = await import('./src/utils/wasmPack.js');
   const { initWasm, wasmCore } = await import('./src/wasm/loader.js');
