@@ -182,16 +182,24 @@ test('Dual-run Parity & Benchmark: All 4 Modules (JS vs Rust WASM)', async () =>
   assert.deepStrictEqual(analyzeVocabularyWasm(complexUnicodeMsgs), analyzeVocabularyJs(complexUnicodeMsgs), 'Complex ZWJ/tag/VS16 parity');
   assert.deepStrictEqual(analyzeVocabularyJs(complexUnicodeMsgs).topWords, [{ term: 'text', count: 1 }]);
 
+  const trailingVsMsgs = [{ content: '👍🏻\uFE0F 1️⃣\uFE0F 🇻🇳\uFE0F 🏴󠁧󠁢󠁥󠁮󠁧󠁿\uFE0F 👨‍👩‍👧‍👦\uFE0F ❤️\uFE0F 🏻\uFE0F' }];
+  assert.deepStrictEqual(analyzeVocabularyWasm(trailingVsMsgs), analyzeVocabularyJs(trailingVsMsgs), 'Trailing VS16 multi-codepoint emoji parity');
+  assert.deepStrictEqual(analyzeVocabularyWasm(trailingVsMsgs).topWords, [], 'Trailing VS16 must not leave U+FE0F word in WASM');
+  assert.deepStrictEqual(analyzeVocabularyJs(trailingVsMsgs).topWords, [], 'Trailing VS16 must not leave U+FE0F word in JS');
+
   const sigmaMsgs = [
     { sender_name: 'A', content: 'ΟΣ', timestamp_ms: ts(8, 10, 0) },
     { sender_name: 'B', content: 'ΣΟ', timestamp_ms: ts(8, 10, 5) },
     { sender_name: 'A', content: 'ΟΣΟΣ', timestamp_ms: ts(8, 10, 10) },
+    { sender_name: 'B', content: 'οσ', timestamp_ms: ts(8, 10, 15) },
+    { sender_name: 'A', content: 'σ', timestamp_ms: ts(8, 10, 20) },
+    { sender_name: 'B', content: 'ς', timestamp_ms: ts(8, 10, 25) },
   ];
   const wasmSigmaVocab = analyzeVocabularyWasm(sigmaMsgs);
   const jsSigmaVocab = analyzeVocabularyJs(sigmaMsgs);
   assert.deepStrictEqual(
     Object.fromEntries(wasmSigmaVocab.topWords.map((w) => [w.term, w.count])),
-    { ος: 1, σο: 1, οσος: 1 },
+    { ος: 1, σο: 1, οσος: 1, οσ: 1, σ: 1, ς: 1 },
     'WASM vocabulary final sigma terms/counts',
   );
   assert.deepStrictEqual(wasmSigmaVocab.topEmojis, [], 'WASM vocabulary final sigma emojis');
@@ -212,8 +220,16 @@ test('Dual-run Parity & Benchmark: All 4 Modules (JS vs Rust WASM)', async () =>
       assert.equal(searchTranscriptWasm(sigmaMsgs, q, opts).length, expectedCount, `Stateless WASM sigma search ${q}`);
       assert.equal(sigmaEngine.search(q, opts).length, expectedCount, `Indexed WASM sigma search ${q}`);
     }
-    const exactSigma = sigmaEngine.search('ΟΣ', { matchMode: 'exactWord', caseSensitive: false });
-    assert.deepEqual(Array.from(exactSigma), [0], 'Indexed exactWord final sigma');
+    const exactOpts = { matchMode: 'exactWord', caseSensitive: false };
+    assert.deepEqual(searchTranscriptJs(sigmaMsgs, 'ΟΣ', exactOpts).map((m) => sigmaMsgs.indexOf(m)), [0], 'JS exactWord final sigma');
+    assert.deepEqual(searchTranscriptWasm(sigmaMsgs, 'ΟΣ', exactOpts).map((m) => sigmaMsgs.indexOf(m)), [0], 'Stateless WASM exactWord final sigma');
+    assert.deepEqual(Array.from(sigmaEngine.search('ΟΣ', exactOpts)), [0], 'Indexed exactWord final sigma');
+    assert.deepEqual(searchTranscriptJs(sigmaMsgs, 'Σ', exactOpts).map((m) => sigmaMsgs.indexOf(m)), [4], 'JS exactWord Σ -> σ');
+    assert.deepEqual(searchTranscriptWasm(sigmaMsgs, 'Σ', exactOpts).map((m) => sigmaMsgs.indexOf(m)), [4], 'Stateless WASM exactWord Σ -> σ');
+    assert.deepEqual(Array.from(sigmaEngine.search('Σ', exactOpts)), [4], 'Indexed exactWord Σ -> σ');
+    assert.deepEqual(searchTranscriptJs(sigmaMsgs, 'ς', exactOpts).map((m) => sigmaMsgs.indexOf(m)), [5], 'JS exactWord final ς');
+    assert.deepEqual(searchTranscriptWasm(sigmaMsgs, 'ς', exactOpts).map((m) => sigmaMsgs.indexOf(m)), [5], 'Stateless WASM exactWord final ς');
+    assert.deepEqual(Array.from(sigmaEngine.search('ς', exactOpts)), [5], 'Indexed exactWord final ς');
   } finally {
     sigmaEngine.free();
   }

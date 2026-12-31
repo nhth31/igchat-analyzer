@@ -43,17 +43,17 @@ fn get_stopwords() -> &'static FastHashSet<&'static str> {
 fn get_system_pattern_set() -> &'static RegexSet {
     SYSTEM_PATTERN_SET.get_or_init(|| {
         RegexSet::new([
-            r"(?i)^(?:[\p{L}\p{N}._-]+(?:\s+[\p{L}\p{N}._-]+){0,3}\s+)?đã gửi một (?:file đính kèm|tệp đính kèm|hình ảnh|ảnh|video|file|tệp|đoạn ghi âm|nhãn dán|sticker)\.?$",
-            r"(?i)^(?:[\p{L}\p{N}._-]+(?:\s+[\p{L}\p{N}._-]+){0,3}\s+)?sent (?:an attachment|a photo|a video|a file|an audio file|a sticker)\.?$",
+            r"(?i)^(?:[\p{L}\p{M}\p{N}._-]+(?:\s+[\p{L}\p{M}\p{N}._-]+){0,3}\s+)?đã gửi một (?:file đính kèm|tệp đính kèm|hình ảnh|ảnh|video|file|tệp|đoạn ghi âm|nhãn dán|sticker)\.?$",
+            r"(?i)^(?:[\p{L}\p{M}\p{N}._-]+(?:\s+[\p{L}\p{M}\p{N}._-]+){0,3}\s+)?sent (?:an attachment|a photo|a video|a file|an audio file|a sticker)\.?$",
             r"(?i)^cuộc gọi (?:video|thoại|âm thanh)(?: (?:đã bắt đầu|đã kết thúc|bị nhỡ|nhỡ))?\.?$",
-            r"(?i)^(?:[\p{L}\p{N}._-]+(?:\s+[\p{L}\p{N}._-]+){0,3}\s+)?(?:đã bỏ lỡ|đã nhỡ|đã bắt đầu|đã kết thúc|đã gọi) (?:một )?cuộc gọi (?:video|thoại|âm thanh)\.?$",
+            r"(?i)^(?:[\p{L}\p{M}\p{N}._-]+(?:\s+[\p{L}\p{M}\p{N}._-]+){0,3}\s+)?(?:đã bỏ lỡ|đã nhỡ|đã bắt đầu|đã kết thúc|đã gọi) (?:một )?cuộc gọi (?:video|thoại|âm thanh)\.?$",
             r"(?i)^(?:video|audio|phone) call (?:started|ended|missed)\.?$",
-            r"(?i)^(?:[\p{L}\p{N}._-]+(?:\s+[\p{L}\p{N}._-]+){0,3}\s+)?(?:missed|started|ended) (?:(?:a|an) )?(?:video|audio|phone) call\.?$",
+            r"(?i)^(?:[\p{L}\p{M}\p{N}._-]+(?:\s+[\p{L}\p{M}\p{N}._-]+){0,3}\s+)?(?:missed|started|ended) (?:(?:a|an) )?(?:video|audio|phone) call\.?$",
             r"(?i)^tin nhắn đã (?:bị thu hồi|được gỡ)\.?$",
             r"(?i)^this message was unsent\.?$",
-            r"(?i)^reacted\s+(?:.+\s+)?to your message\.?$",
-            r"(?i)^đã bày tỏ cảm xúc\s+(?:.+\s+)?về tin nhắn của bạn\.?$",
-            r"(?i)^đã phản ứng\s+(?:.+\s+)?với tin nhắn của bạn\.?$",
+            r"(?i)^reacted\s+.*to your message\.?$",
+            r"(?i)^đã bày tỏ cảm xúc\s+.*về tin nhắn của bạn\.?$",
+            r"(?i)^đã phản ứng\s+.*với tin nhắn của bạn\.?$",
             r"(?i)^liked a message\.?$",
             r"(?i)^đã thích một tin nhắn\.?$",
         ])
@@ -63,7 +63,7 @@ fn get_system_pattern_set() -> &'static RegexSet {
 
 fn get_emoji_regex() -> &'static Regex {
     EMOJI_REGEX.get_or_init(|| {
-        Regex::new(r"(?:[#*0-9]\u{FE0F}?\u{20E3}|\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:[\u{E0020}-\u{E007E}]+\u{E007F}|\p{Emoji_Modifier}|\u{FE0F}|\u{FE0E})?(?:\u{200D}\p{Extended_Pictographic}(?:[\u{E0020}-\u{E007E}]+\u{E007F}|\p{Emoji_Modifier}|\u{FE0F}|\u{FE0E})?)*)").unwrap()
+        Regex::new(r"(?:[#*0-9]\u{FE0F}?\u{20E3}|\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:[\u{E0020}-\u{E007E}]+\u{E007F}|\p{Emoji_Modifier}|\u{FE0F}|\u{FE0E})?(?:\u{200D}\p{Extended_Pictographic}(?:[\u{E0020}-\u{E007E}]+\u{E007F}|\p{Emoji_Modifier}|\u{FE0F}|\u{FE0E})?)*|\p{Emoji_Modifier})[\u{FE0F}\u{FE0E}]?").unwrap()
     })
 }
 
@@ -311,8 +311,13 @@ mod tests {
         assert!(is_system_message_text("Đã gửi một hình ảnh"));
         assert!(is_system_message_text("Bạn đã gửi một file đính kèm."));
         assert!(is_system_message_text("Lan đã gửi một video."));
+        assert!(is_system_message_text("Nguye\u{0302}\u{0303}n đã gửi một hình ảnh."));
+        assert!(is_system_message_text("Hie\u{0302}\u{0301}u sent a photo."));
+        assert!(is_system_message_text("Đa\u{0323}t đã bỏ lỡ cuộc gọi video."));
         assert!(is_system_message_text("Sent an attachment"));
         assert!(is_system_message_text("You sent a photo."));
+        assert!(is_system_message_text("Reacted ❤️ to your message."));
+        assert!(is_system_message_text("Reacted ❤️to your message"));
         assert!(is_system_message_text("Cuộc gọi video đã kết thúc"));
         assert!(is_system_message_text("Lan đã bỏ lỡ cuộc gọi video."));
         assert!(is_system_message_text("You missed a video call."));
@@ -408,6 +413,13 @@ mod tests {
         assert!(res.top_emojis.contains(&TermCount { term: "👍🏻".to_string(), count: 1 }));
         assert!(res.top_emojis.contains(&TermCount { term: "1️⃣".to_string(), count: 1 }));
         assert!(res.top_emojis.contains(&TermCount { term: "❤️".to_string(), count: 1 }));
+
+        let trailing_vs = vec![RawMessageInput {
+            content: Some("👍🏻\u{FE0F} 1️⃣\u{FE0F} 🇻🇳\u{FE0F} 🏴󠁧󠁢󠁥󠁮󠁧󠁿\u{FE0F} 👨‍👩‍👧‍👦\u{FE0F} ❤️\u{FE0F} 🏻\u{FE0F}".to_string()),
+        }];
+        let vs_res = analyze_vocabulary(&trailing_vs);
+        assert!(vs_res.top_words.is_empty(), "got unexpected words: {:?}", vs_res.top_words);
+        assert_eq!(vs_res.top_emojis.len(), 7);
     }
 
     #[test]

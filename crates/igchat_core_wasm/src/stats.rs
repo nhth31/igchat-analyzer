@@ -25,13 +25,11 @@ static REACTION_PATTERN_SET: OnceLock<RegexSet> = OnceLock::new();
 fn get_reaction_pattern_set() -> &'static RegexSet {
     REACTION_PATTERN_SET.get_or_init(|| {
         RegexSet::new([
-            r"(?i)^Reacted\s+.*to your message$",
-            r"(?i)^Reacted\s+to your message$",
-            r"(?i)^Đã bày tỏ cảm xúc\s+.*về tin nhắn của bạn$",
-            r"(?i)^Đã bày tỏ cảm xúc\s+về tin nhắn của bạn$",
-            r"(?i)^Đã phản ứng\s+.*với tin nhắn của bạn$",
-            r"(?i)^Liked a message$",
-            r"(?i)^Đã thích một tin nhắn$",
+            r"(?i)^Reacted\s+.*to your message\.?$",
+            r"(?i)^Đã bày tỏ cảm xúc\s+.*về tin nhắn của bạn\.?$",
+            r"(?i)^Đã phản ứng\s+.*với tin nhắn của bạn\.?$",
+            r"(?i)^Liked a message\.?$",
+            r"(?i)^Đã thích một tin nhắn\.?$",
         ])
         .unwrap()
     })
@@ -771,11 +769,17 @@ mod tests {
     #[test]
     fn test_reaction_fast_path() {
         assert!(is_reaction_message(Some("Reacted ❤️ to your message")));
+        assert!(is_reaction_message(Some("Reacted ❤️ to your message.")));
+        assert!(is_reaction_message(Some("Reacted ❤️to your message")));
         assert!(is_reaction_message(Some("Reacted to your message")));
         assert!(is_reaction_message(Some("Đã bày tỏ cảm xúc ❤️ về tin nhắn của bạn")));
+        assert!(is_reaction_message(Some("Đã bày tỏ cảm xúc ❤️ về tin nhắn của bạn.")));
+        assert!(is_reaction_message(Some("Đã bày tỏ cảm xúc ❤️về tin nhắn của bạn")));
         assert!(is_reaction_message(Some("Đã bày tỏ cảm xúc về tin nhắn của bạn")));
         assert!(is_reaction_message(Some("Liked a message")));
+        assert!(is_reaction_message(Some("Liked a message.")));
         assert!(is_reaction_message(Some("Đã thích một tin nhắn")));
+        assert!(is_reaction_message(Some("Đã thích một tin nhắn.")));
         assert!(!is_reaction_message(Some("Reacted to your message yesterday")));
         assert!(!is_reaction_message(Some("Đã bày tỏ cảm xúc về tin nhắn của bạn hôm qua")));
         assert!(!is_reaction_message(Some("Chúc bạn một ngày vui")));

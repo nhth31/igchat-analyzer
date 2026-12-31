@@ -3257,16 +3257,46 @@ test('system message detection anchors full notices without dropping ordinary se
     'Lan đã bỏ lỡ cuộc gọi video.',
     'Video call ended',
     'You missed a video call.',
+    'Nguye\u0302\u0303n đã gửi một hình ảnh.',
+    'Hie\u0302\u0301u sent a photo.',
+    'Đa\u0323t đã bỏ lỡ cuộc gọi video.',
     'This message was unsent',
     'Tin nhắn đã bị thu hồi',
     'Reacted ❤️ to your message',
+    'Reacted ❤️ to your message.',
+    'Reacted ❤️to your message',
+    'Đã bày tỏ cảm xúc ❤️ về tin nhắn của bạn.',
+    'Đã bày tỏ cảm xúc ❤️về tin nhắn của bạn',
     'Liked a message',
     'Đã thích một tin nhắn',
     '',
   ];
+  const { isReactionMessage, isReactionMessageJs } = await import('./src/utils/statsCalculator.js');
   for (const text of realNotices) {
     assert.equal(isSystemMessageTextJs(text), true, `JS should match system notice: ${text}`);
     assert.equal(isSystemMessageText(text), true, `WASM should match system notice: ${text}`);
+  }
+  const reactionParityCases = [
+    ['Reacted ❤️ to your message', true],
+    ['Reacted ❤️ to your message.', true],
+    ['Reacted ❤️to your message', true],
+    ['Reacted to your message', true],
+    ['Đã bày tỏ cảm xúc ❤️ về tin nhắn của bạn.', true],
+    ['Đã bày tỏ cảm xúc ❤️về tin nhắn của bạn', true],
+    ['Đã bày tỏ cảm xúc về tin nhắn của bạn', true],
+    ['Đã phản ứng ❤️ với tin nhắn của bạn.', true],
+    ['Liked a message', true],
+    ['Liked a message.', true],
+    ['Đã thích một tin nhắn', true],
+    ['Đã thích một tin nhắn.', true],
+    ['Reacted to your message yesterday', false],
+    ['Đã bày tỏ cảm xúc về tin nhắn của bạn hôm qua', false],
+  ];
+  for (const [text, expected] of reactionParityCases) {
+    assert.equal(isReactionMessageJs({ content: text }), expected, `JS reaction: ${text}`);
+    assert.equal(isReactionMessage({ content: text }), expected, `WASM reaction: ${text}`);
+    assert.equal(isSystemMessageTextJs(text), expected, `JS system==reaction: ${text}`);
+    assert.equal(isSystemMessageText(text), expected, `WASM system==reaction: ${text}`);
   }
 
   const ordinaryTexts = [

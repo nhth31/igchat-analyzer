@@ -30,7 +30,8 @@ export function searchTranscript(messages = [], query = '', options = {}) {
       ? '(?![\\p{L}\\p{M}\\p{N}])'
       : '(?=$|\\s)';
 
-    exactWordRegex = new RegExp(before + escaped + after, caseSensitive ? 'u' : 'iu');
+    // Both needle and haystack are already lowercased when !caseSensitive; 'i' with 'u' falsely folds Greek ς and σ.
+    exactWordRegex = new RegExp(before + escaped + after, 'u');
   }
 
   return messages.filter((message) => {

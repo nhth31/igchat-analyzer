@@ -1,7 +1,7 @@
 import emojiRegex from 'emoji-regex';
 import { DEFAULT_STOPWORDS, normalizeStopwordToken } from './settings.js';
 
-const NOTICE_NAME_PREFIX = '(?:[\\p{L}\\p{N}._-]+(?:\\s+[\\p{L}\\p{N}._-]+){0,3}\\s+)?';
+const NOTICE_NAME_PREFIX = '(?:[\\p{L}\\p{M}\\p{N}._-]+(?:\\s+[\\p{L}\\p{M}\\p{N}._-]+){0,3}\\s+)?';
 
 const SYSTEM_PATTERNS = [
   new RegExp(`^${NOTICE_NAME_PREFIX}đã gửi một (?:file đính kèm|tệp đính kèm|hình ảnh|ảnh|video|file|tệp|đoạn ghi âm|nhãn dán|sticker)\\.?$`, 'iu'),
@@ -12,9 +12,9 @@ const SYSTEM_PATTERNS = [
   new RegExp(`^${NOTICE_NAME_PREFIX}(?:missed|started|ended) (?:(?:a|an) )?(?:video|audio|phone) call\\.?$`, 'iu'),
   /^tin nhắn đã (?:bị thu hồi|được gỡ)\.?$/iu,
   /^this message was unsent\.?$/iu,
-  /^reacted\s+(?:.+\s+)?to your message\.?$/iu,
-  /^đã bày tỏ cảm xúc\s+(?:.+\s+)?về tin nhắn của bạn\.?$/iu,
-  /^đã phản ứng\s+(?:.+\s+)?với tin nhắn của bạn\.?$/iu,
+  /^reacted\s+.*to your message\.?$/iu,
+  /^đã bày tỏ cảm xúc\s+.*về tin nhắn của bạn\.?$/iu,
+  /^đã phản ứng\s+.*với tin nhắn của bạn\.?$/iu,
   /^liked a message\.?$/iu,
   /^đã thích một tin nhắn\.?$/iu,
 ];
