@@ -2005,6 +2005,45 @@ test('parseMetaZip keeps canonical Meta media URIs distinct across wrapped and u
     assert.equal(missParsed.media.length, 1, `missingWrapped=${missingWrapped}`);
     assert.equal(missParsed.errors.some((e) => e.category === 'media'), true, `missingWrapped=${missingWrapped}`);
   }
+
+  // Wrapper folder name containing "messages/" (e.g. ig_messages/) must strip cleanly and isolate missing canonical paths
+  const igWrapArchive = await makeArchive(async (zip) => {
+    zip.file('ig_messages/messages/inbox/duo_igw/message_1.json', JSON.stringify({
+      title: 'IG Wrap', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'A', timestamp_ms: 1000, photos: [{ uri: 'photos/1.jpg' }] }],
+    }));
+    zip.file('ig_messages/messages/inbox/duo_igw/photos/1.jpg', Uint8Array.from([1, 2]));
+    zip.file('ig_messages/messages/e2ee_cutover/duo_igw/message_1.json', JSON.stringify({
+      title: 'duo_igw', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'B', timestamp_ms: 2000, photos: [{ uri: 'photos/2.jpg' }] }],
+    }));
+    zip.file('ig_messages/messages/e2ee_cutover/duo_igw/photos/2.jpg', Uint8Array.from([3, 4]));
+  });
+  const igWrapParsed = await parseMetaZip(igWrapArchive);
+  assert.deepEqual(
+    igWrapParsed.media.map((m) => m.path).sort(),
+    [
+      'messages/e2ee_cutover/duo_igw/photos/2.jpg',
+      'messages/inbox/duo_igw/photos/1.jpg',
+    ],
+  );
+
+  const igMixMissArchive = await makeArchive(async (zip) => {
+    zip.file('ig_messages/messages/inbox/duo_igmix/message_1.json', JSON.stringify({
+      title: 'IG Mix Miss', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'A', timestamp_ms: 1000, content: 'w', photos: [{ uri: 'messages/inbox/duo_igmix/photos/missing.jpg' }] }],
+    }));
+    zip.file('messages/inbox/duo_igmix/message_1.json', JSON.stringify({
+      title: 'duo_igmix', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'B', timestamp_ms: 2000, content: 'u' }],
+    }));
+  });
+  const igMixMissParsed = await parseMetaZip(igMixMissArchive);
+  assert.equal(
+    igMixMissParsed.conversations[0].messages.find((m) => m.content === 'w').photos[0].uri,
+    'ig_messages/messages/inbox/duo_igmix/photos/missing.jpg',
+  );
+  assert.equal(igMixMissParsed.errors.some((e) => e.category === 'media'), true);
 });
 
 test('reimporting duplicate messages updates explicit reactions and preserves them when omitted', async () => {
@@ -2434,6 +2473,67 @@ test('duplicate media candidates keep an earlier valid URI when a later duplicat
       assert.equal(saved.reactions[1].sticker_reaction.uri, s1, id);
     }
   }
+
+  // New message with same-batch duplicate followed by cross-batch replacement/shift (>2,000 messages)
+  const nbBase = localStamp(8, 2);
+  const nbA = 'messages/inbox/nb_cb/a/b.png';
+  const nbB = 'messages/inbox/nb_cb/b/b.png';
+  const nbC = 'messages/inbox/nb_cb/c/c.png';
+  const nbTarget = { sender_name: 'A', timestamp_ms: nbBase, content: 'nb-target' };
+  const nbFiller = Array.from({ length: 2001 }, (_, i) => ({
+    sender_name: 'A', timestamp_ms: nbBase + (i + 1) * 1000, content: `nf-${i}`,
+  }));
+  await importConversations({
+    conversations: [{
+      id: 'nb_cb', folderName: 'nb_cb', title: 'New Cross Batch', participants,
+      messages: [
+        { ...nbTarget, reactions: [{ reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: nbA } }] },
+        { ...nbTarget, reactions: [{ reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: nbB } }] },
+        ...nbFiller,
+        { ...nbTarget, reactions: [{ reaction: '', actor: 'C', timestamp: 2, sticker_reaction: { uri: nbC } }] },
+      ],
+      sourcePath: 'messages/inbox/nb_cb', messageCount: 2004,
+      lastTimestamp: nbFiller.at(-1).timestamp_ms, lastSyncedAt: null, source: 'zip',
+    }],
+    media: [{ conversationId: 'nb_cb', path: nbA, blob: new Blob(['a']), mimeType: 'image/png' }],
+    errors: [],
+  });
+  const nbSaved = (await getMessages('nb_cb')).find((m) => m.content === 'nb-target');
+  assert.equal(nbSaved.reactions[0].actor, 'C');
+  assert.equal(nbSaved.reactions[0].sticker_reaction.uri, nbC);
+
+  // Same actor swapping two stickers at the same timestamp with a missing replacement URI
+  const ss1 = 'messages/inbox/same_actor_sw/a/s1.png';
+  const ss2 = 'messages/inbox/same_actor_sw/a/s2.png';
+  const ss2Miss = 'messages/inbox/same_actor_sw/b/s2.png';
+  const sr1 = { reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: ss1 } };
+  const sr2 = { reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: ss2 } };
+  const sr2Miss = { reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: ss2Miss } };
+  const ssMsg = (reactions) => ({ sender_name: 'A', timestamp_ms: localStamp(8, 8), content: 'ss', reactions });
+  await importConversations({
+    conversations: [{
+      id: 'same_actor_sw', folderName: 'same_actor_sw', title: 'Same Actor Swap', participants,
+      messages: [ssMsg([sr1, sr2])], sourcePath: 'messages/inbox/same_actor_sw',
+      messageCount: 1, lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+    }],
+    media: [
+      { conversationId: 'same_actor_sw', path: ss1, blob: new Blob(['1']), mimeType: 'image/png' },
+      { conversationId: 'same_actor_sw', path: ss2, blob: new Blob(['2']), mimeType: 'image/png' },
+    ],
+    errors: [],
+  });
+  await importConversations({
+    conversations: [{
+      id: 'same_actor_sw', folderName: 'same_actor_sw', title: 'Same Actor Swap', participants,
+      messages: [ssMsg([sr1, sr2]), ssMsg([sr2Miss, sr1])], sourcePath: 'messages/inbox/same_actor_sw',
+      messageCount: 2, lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+    }],
+    media: [],
+    errors: [],
+  });
+  const ssSaved = (await getMessages('same_actor_sw'))[0];
+  assert.equal(ssSaved.reactions[0].sticker_reaction.uri, ss2);
+  assert.equal(ssSaved.reactions[1].sticker_reaction.uri, ss1);
   await deleteTestDatabase();
 });
 

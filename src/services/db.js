@@ -277,6 +277,10 @@ function hasExplicitReactions(message) {
   return Boolean(message && Object.hasOwn(message, 'reactions') && Array.isArray(message.reactions));
 }
 
+function hasStickerReactions(reactions) {
+  return Array.isArray(reactions) && reactions.some((item) => typeof item?.sticker_reaction?.uri === 'string' && item.sticker_reaction.uri);
+}
+
 function reactionsEqual(left, right) {
   if (left === right) return true;
   if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
@@ -362,15 +366,16 @@ function findMatchingStickerMatch(existingReactions, incomingReaction, index) {
   if (!Array.isArray(existingReactions)) return null;
   const incomingUri = incomingReaction?.sticker_reaction?.uri;
   if (typeof incomingUri !== 'string' || !incomingUri) return null;
+  const targetBase = getMediaBaseName(incomingUri);
   const atSameIndex = existingReactions[index];
   if (
     atSameIndex?.sticker_reaction?.uri
     && atSameIndex.actor === incomingReaction.actor
     && atSameIndex.timestamp === incomingReaction.timestamp
+    && getMediaBaseName(atSameIndex.sticker_reaction.uri) === targetBase
   ) {
     return { index, uri: atSameIndex.sticker_reaction.uri };
   }
-  const targetBase = getMediaBaseName(incomingUri);
   for (let i = 0; i < existingReactions.length; i += 1) {
     const candidate = existingReactions[i];
     const uri = candidate?.sticker_reaction?.uri;
@@ -394,7 +399,6 @@ function rebuildStickerSlots(pendingMediaUpgrades, conversationId, messageId, pr
   const matches = nextReactions.map((item, i) => ({
     index: i,
     match: findMatchingStickerMatch(prevReactions, item, i),
-    hadOldSlot: Boolean(oldSlotMap?.has(i)),
   }));
   const matchedOldSlots = matches.map((m) => (m.match ? Boolean(oldSlotMap?.has(m.match.index)) : false));
 
@@ -506,12 +510,16 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
     if (existingKeys.has(id)) {
       duplicates += 1;
       if (hasExplicitReactions(message)) {
-        const state = ensurePendingState(pendingMediaUpgrades, conversationId);
-        const prevReactions = state.lastReactions.get(id);
+        const existingState = pendingMediaUpgrades.get(conversationId);
+        const prevReactions = existingState?.lastReactions.get(id);
         if (prevReactions || message.reactions.length === 0) {
           rebuildStickerSlots(pendingMediaUpgrades, conversationId, id, prevReactions, message.reactions);
         }
-        state.lastReactions.set(id, message.reactions);
+        if (hasStickerReactions(message.reactions)) {
+          ensurePendingState(pendingMediaUpgrades, conversationId).lastReactions.set(id, message.reactions);
+        } else {
+          existingState?.lastReactions.delete(id);
+        }
         reactionUpdates.set(id, message.reactions);
       }
       queueMessageMediaCandidates(pendingMediaUpgrades, conversationId, id, message);
@@ -577,7 +585,13 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
     scheduleConversationMetadataUpdate(transaction, conversation, trackedConversations, transactionCounts, pendingById.size, abortWith);
     return pendingById.size;
   }).then((committedCount) => {
-    for (const key of pendingById.keys()) existingKeys.add(key);
+    const state = pendingMediaUpgrades.get(conversationId);
+    for (const [key, record] of pendingById) {
+      existingKeys.add(key);
+      if (state?.entries.get(key)?.has('sticker') && hasStickerReactions(record.reactions)) {
+        state.lastReactions.set(key, record.reactions);
+      }
+    }
     trackedConversations.add(conversationId);
     summary.messagesImported += committedCount;
     summary.duplicates += duplicates;

@@ -3,7 +3,7 @@ import { fixEncoding } from './encoding.js';
 
 const MESSAGE_CATEGORIES = '(?:inbox|message_requests|filtered_threads|archived_threads|e2ee_cutover)';
 const MESSAGE_PATH = new RegExp(`(?:^|/)messages/(${MESSAGE_CATEGORIES})/(.+)/(message_\\d+\\.json)$`, 'i');
-const ROOT_FOLDER_PATTERN = new RegExp(`^(.*?)(?:your_instagram_activity/)?messages/${MESSAGE_CATEGORIES}/[^/]+$`, 'i');
+const ROOT_FOLDER_PATTERN = new RegExp(`^(.*?)(?:^|/)((?:your_instagram_activity/)?messages/${MESSAGE_CATEGORIES}/[^/]+)$`, 'i');
 const MEDIA_FIELDS = ['photos', 'videos', 'audio_files', 'files'];
 const MEDIA_CONCURRENCY = 6;
 export const DEFAULT_MEDIA_BATCH_SIZE = 8;
@@ -203,7 +203,7 @@ function indexArchive(zip) {
 }
 
 function getArchiveRoot(folderPath) {
-  const match = normalizePath(folderPath).match(/^(.*?)((?:your_instagram_activity\/)?messages\/.*)$/i);
+  const match = normalizePath(folderPath).match(/^(.*?)(?:^|\/)((?:your_instagram_activity\/)?messages\/.*)$/i);
   return match ? match[1].replace(/\/+$/, '') : '';
 }
 
