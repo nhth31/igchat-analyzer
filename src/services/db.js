@@ -186,7 +186,71 @@ async function loadExistingKeys(db, storeName, indexName, keyOrRange) {
   return new Set(keys);
 }
 
-function persistMessageBatch(db, conversationId, messages, existingKeys, summary) {
+function scheduleConversationMetadataUpdate(transaction, conversation, trackedConversations, transactionCounts) {
+  const store = transaction.objectStore('conversations');
+  const messagesStore = transaction.objectStore('messages');
+  const request = store.get(conversation.id);
+  const countRequest = messagesStore.index('conversationId').count(IDBKeyRange.only(conversation.id));
+  const latestRequest = messagesStore.index('conv_time').openKeyCursor(
+    IDBKeyRange.bound([conversation.id, Number.MIN_SAFE_INTEGER], [conversation.id, Number.MAX_SAFE_INTEGER]),
+    'prev',
+  );
+
+  let existing;
+  let existingDone = false;
+  let storedMessageCount = 0;
+  let countDone = false;
+  let latestTimestamp = null;
+  let latestDone = false;
+
+  const finalize = () => {
+    if (!existingDone || !countDone || !latestDone) return;
+    const { messages: _messages, ...metadata } = conversation;
+    const record = {
+      ...existing,
+      ...metadata,
+      title: resolveTitle(existing, conversation),
+      participants: mergeParticipants(existing?.participants, conversation.participants),
+      messageCount: storedMessageCount,
+      lastTimestamp: storedMessageCount > 0 ? latestTimestamp : null,
+      lastSyncedAt: conversation.lastSyncedAt ?? existing?.lastSyncedAt ?? null,
+    };
+    try {
+      store.put(record);
+    } catch {
+      try {
+        transaction.abort();
+      } catch {
+        // Transaction may already be inactive or aborted
+      }
+      return;
+    }
+    if (!trackedConversations.has(conversation.id)) {
+      if (existing) transactionCounts.conversationsUpdated += 1;
+      else transactionCounts.conversationsImported += 1;
+    }
+  };
+
+  request.onsuccess = () => {
+    existing = request.result;
+    existingDone = true;
+    finalize();
+  };
+  countRequest.onsuccess = () => {
+    storedMessageCount = Number(countRequest.result) || 0;
+    countDone = true;
+    finalize();
+  };
+  latestRequest.onsuccess = () => {
+    const cursor = latestRequest.result;
+    latestTimestamp = cursor ? cursor.key[1] : null;
+    latestDone = true;
+    finalize();
+  };
+}
+
+function persistMessageBatch(db, conversation, messages, existingKeys, trackedConversations, summary) {
+  const conversationId = conversation.id;
   const records = [];
   const batchKeys = [];
   const seenInBatch = new Set();
@@ -208,16 +272,21 @@ function persistMessageBatch(db, conversationId, messages, existingKeys, summary
     return Promise.resolve();
   }
 
-  return runTransactionOnDb(db, 'messages', 'readwrite', (transaction) => {
+  const transactionCounts = { conversationsImported: 0, conversationsUpdated: 0 };
+  return runTransactionOnDb(db, ['messages', 'conversations'], 'readwrite', (transaction) => {
     const store = transaction.objectStore('messages');
     for (const record of records) {
       store.put(record);
     }
+    scheduleConversationMetadataUpdate(transaction, conversation, trackedConversations, transactionCounts);
     return records.length;
   }).then((committedCount) => {
     for (const key of batchKeys) existingKeys.add(key);
+    trackedConversations.add(conversationId);
     summary.messagesImported += committedCount;
     summary.duplicates += duplicates;
+    summary.conversationsImported += transactionCounts.conversationsImported;
+    summary.conversationsUpdated += transactionCounts.conversationsUpdated;
   });
 }
 
@@ -281,48 +350,13 @@ function resolveTitle(existing, incoming) {
   return incomingTitle || incomingFolder || incoming?.id || '';
 }
 
-function persistConversation(db, conversation, summary) {
+function persistConversation(db, conversation, trackedConversations, summary) {
   const transactionCounts = { conversationsImported: 0, conversationsUpdated: 0 };
   return runTransactionOnDb(db, ['conversations', 'messages'], 'readwrite', (transaction) => {
-    const store = transaction.objectStore('conversations');
-    const messagesStore = transaction.objectStore('messages');
-    const request = store.get(conversation.id);
-    const countRequest = messagesStore.index('conversationId').count(IDBKeyRange.only(conversation.id));
-
-    let existing;
-    let existingDone = false;
-    let storedMessageCount = 0;
-    let countDone = false;
-
-    const finalize = () => {
-      if (!existingDone || !countDone) return;
-      const { messages: _messages, ...metadata } = conversation;
-      const record = {
-        ...existing,
-        ...metadata,
-        title: resolveTitle(existing, conversation),
-        participants: mergeParticipants(existing?.participants, conversation.participants),
-        messageCount: storedMessageCount,
-        lastTimestamp: Math.max(existing?.lastTimestamp || 0, conversation.lastTimestamp || 0) || null,
-        lastSyncedAt: conversation.lastSyncedAt ?? existing?.lastSyncedAt ?? null,
-      };
-      store.put(record);
-      if (existing) transactionCounts.conversationsUpdated += 1;
-      else transactionCounts.conversationsImported += 1;
-    };
-
-    request.onsuccess = () => {
-      existing = request.result;
-      existingDone = true;
-      finalize();
-    };
-    countRequest.onsuccess = () => {
-      storedMessageCount = Number(countRequest.result) || 0;
-      countDone = true;
-      finalize();
-    };
+    scheduleConversationMetadataUpdate(transaction, conversation, trackedConversations, transactionCounts);
     return transactionCounts;
   }).then((committedCounts) => {
+    trackedConversations.add(conversation.id);
     summary.conversationsImported += committedCounts.conversationsImported;
     summary.conversationsUpdated += committedCounts.conversationsUpdated;
   });
@@ -361,6 +395,7 @@ export async function openImportSession(seedErrors = []) {
   const db = await openDB();
   const messageKeys = new Map();
   const mediaKeys = new Map();
+  const trackedConversations = new Set();
 
   return {
     summary,
@@ -376,7 +411,7 @@ export async function openImportSession(seedErrors = []) {
       }
 
       for (const batch of splitBatches(messageList)) {
-        await persistMessageBatch(db, conversation.id, batch, existingKeys, summary);
+        await persistMessageBatch(db, conversation, batch, existingKeys, trackedConversations, summary);
       }
     },
 
@@ -395,7 +430,7 @@ export async function openImportSession(seedErrors = []) {
     },
 
     async saveConversation(conversation) {
-      await persistConversation(db, conversation, summary);
+      await persistConversation(db, conversation, trackedConversations, summary);
     },
 
     recordFailure(conversation, error) {
@@ -408,6 +443,7 @@ export async function openImportSession(seedErrors = []) {
       // marks the end of the import session.
       messageKeys.clear();
       mediaKeys.clear();
+      trackedConversations.clear();
     },
   };
 }

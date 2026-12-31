@@ -417,6 +417,16 @@ export default function App() {
       return true;
     } catch (error) {
       setImportError(error?.message || translate(languageRef.current, 'app.errorImportFallback'));
+      await Promise.allSettled([
+        getConversations().then((saved) => {
+          setConversations(saved);
+          setSelectedId((current) => current && saved.some((conversation) => conversation.id === current)
+            ? current
+            : saved[0]?.id || null);
+          setMessagesVersion((version) => version + 1);
+        }),
+        refreshStorageInfo(),
+      ]);
       return false;
     } finally {
       writeLockRef.current = false;

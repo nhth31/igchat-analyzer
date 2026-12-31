@@ -560,6 +560,219 @@ test('saveConversation stores 0 when no messages exist instead of falling back t
   await deleteTestDatabase();
 });
 
+test('aborted second message batch keeps first batch visible with exact committed count and timestamp', async () => {
+  const { openDB, importConversations, getConversations, getMessages } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const base = localStamp(8, 1);
+  const messages = Array.from({ length: 2005 }, (_, i) => ({
+    sender_name: i % 2 === 0 ? 'A' : 'B',
+    timestamp_ms: base + i * 1000,
+    content: `msg-${i}`,
+  }));
+
+  const db = await openDB();
+  const storePrototype = Object.getPrototypeOf(db.transaction('messages', 'readonly').objectStore('messages'));
+  const originalPut = storePrototype.put;
+  storePrototype.put = function abortSecondBatch(value, ...args) {
+    const request = originalPut.call(this, value, ...args);
+    if (this.name === 'messages' && value?.content === 'msg-2002') this.transaction.abort();
+    return request;
+  };
+
+  try {
+    const summary = await importConversations({
+      conversations: [{
+        id: 'partial_batch_chat',
+        folderName: 'partial_batch_chat',
+        title: 'Partial Batch',
+        participants,
+        messages,
+        sourcePath: 'messages/inbox/partial_batch_chat',
+        messageCount: messages.length,
+        lastTimestamp: messages.at(-1).timestamp_ms,
+        lastSyncedAt: null,
+        source: 'zip',
+      }],
+      media: [],
+      errors: [],
+    });
+
+    const convs = await getConversations();
+    const stored = await getMessages('partial_batch_chat');
+    const saved = convs.find(({ id }) => id === 'partial_batch_chat');
+
+    assert.equal(summary.failed, 1);
+    assert.equal(summary.conversationsImported, 1);
+    assert.equal(summary.messagesImported, 2000);
+    assert.ok(saved, 'partially imported conversation must be visible in conversations list');
+    assert.equal(saved.messageCount, 2000);
+    assert.equal(saved.lastTimestamp, messages[1999].timestamp_ms);
+    assert.equal(stored.length, 2000);
+  } finally {
+    storePrototype.put = originalPut;
+    await deleteTestDatabase();
+  }
+});
+
+test('aborted media write keeps new and existing conversations visible, accurately counted, and retryable', async () => {
+  const { openDB, getConversations, getMessages } = await import('./src/services/db.js');
+  const { runImportStream } = await import('./src/utils/importStreamRunner.js');
+  await deleteTestDatabase();
+
+  const makeStream = (conv) => async function* stream() {
+    yield { type: 'conversation', conversation: conv, totalConversations: 1 };
+    yield {
+      type: 'media',
+      conversationId: conv.id,
+      media: [{ conversationId: conv.id, path: 'photos/fail.jpg', blob: new Blob(['x']), mimeType: 'image/jpeg' }],
+    };
+    yield { type: 'conversation-done', conversation: conv };
+  };
+
+  const newConv = {
+    id: 'partial_media_new',
+    folderName: 'partial_media_new',
+    title: 'New Media Fail',
+    participants,
+    messages: [message(8, 8, 'A', 'first')],
+    sourcePath: 'messages/inbox/partial_media_new',
+    messageCount: 1,
+    lastTimestamp: localStamp(8, 8),
+    lastSyncedAt: null,
+    source: 'zip',
+  };
+
+  const existingConv = {
+    id: 'partial_media_existing',
+    folderName: 'partial_media_existing',
+    title: 'Existing Media Fail',
+    participants,
+    messages: [message(8, 8, 'A', 'old')],
+    sourcePath: 'messages/inbox/partial_media_existing',
+    messageCount: 1,
+    lastTimestamp: localStamp(8, 8),
+    lastSyncedAt: null,
+    source: 'zip',
+  };
+
+  const { importConversations } = await import('./src/services/db.js');
+  await importConversations({ conversations: [existingConv], media: [], errors: [] });
+
+  const db = await openDB();
+  const storePrototype = Object.getPrototypeOf(db.transaction('media', 'readonly').objectStore('media'));
+  const originalPut = storePrototype.put;
+  let shouldAbortMedia = true;
+  storePrototype.put = function abortMediaPut(value, ...args) {
+    const request = originalPut.call(this, value, ...args);
+    if (shouldAbortMedia && this.name === 'media') this.transaction.abort();
+    return request;
+  };
+
+  try {
+    const newSummary = await runImportStream({ name: 'new.zip' }, { parseStream: makeStream(newConv) });
+    assert.equal(newSummary.failed, 1);
+    assert.equal(newSummary.conversationsImported, 1);
+    assert.equal(newSummary.messagesImported, 1);
+    const savedNew = (await getConversations()).find(({ id }) => id === 'partial_media_new');
+    assert.ok(savedNew, 'new conversation must be listed even when media fails');
+    assert.equal(savedNew.messageCount, 1);
+
+    const existingUpdate = {
+      ...existingConv,
+      messages: [message(8, 8, 'A', 'old'), message(8, 9, 'B', 'new')],
+      messageCount: 2,
+      lastTimestamp: localStamp(8, 9),
+    };
+    const existSummary = await runImportStream({ name: 'exist.zip' }, { parseStream: makeStream(existingUpdate) });
+    assert.equal(existSummary.failed, 1);
+    assert.equal(existSummary.conversationsUpdated, 1);
+    assert.equal(existSummary.messagesImported, 1);
+    const savedExist = (await getConversations()).find(({ id }) => id === 'partial_media_existing');
+    assert.equal(savedExist.messageCount, 2);
+    assert.equal(savedExist.lastTimestamp, localStamp(8, 9));
+
+    shouldAbortMedia = false;
+    const retrySummary = await runImportStream({ name: 'new.zip' }, { parseStream: makeStream(newConv) });
+    assert.equal(retrySummary.failed, 0);
+    assert.equal(retrySummary.messagesImported, 0);
+    assert.equal(retrySummary.duplicates, 1);
+    assert.equal(retrySummary.mediaImported, 1);
+    assert.equal((await getMessages('partial_media_new')).length, 1);
+  } finally {
+    storePrototype.put = originalPut;
+    await deleteTestDatabase();
+  }
+});
+
+test('zero-message conversation and duplicate-only reimport update metadata without double-counting', async () => {
+  const { importConversations, getConversations } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const emptySummary = await importConversations({
+    conversations: [{
+      id: 'empty_chat',
+      folderName: 'empty_chat',
+      title: 'Empty Chat',
+      participants,
+      messages: [],
+      sourcePath: 'messages/inbox/empty_chat',
+      messageCount: 0,
+      lastTimestamp: null,
+      lastSyncedAt: null,
+      source: 'zip',
+    }],
+    media: [],
+    errors: [],
+  });
+  assert.equal(emptySummary.conversationsImported, 1);
+  assert.equal(emptySummary.conversationsUpdated, 0);
+  assert.equal((await getConversations()).find(({ id }) => id === 'empty_chat').messageCount, 0);
+
+  const first = await importConversations({
+    conversations: [{
+      id: 'dup_meta_chat',
+      folderName: 'dup_meta_chat',
+      title: 'dup_meta_chat',
+      participants: [{ name: 'A' }],
+      messages: [message(8, 8, 'A', 'hello')],
+      sourcePath: 'messages/inbox/dup_meta_chat',
+      messageCount: 1,
+      lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null,
+      source: 'zip',
+    }],
+    media: [],
+    errors: [],
+  });
+  assert.equal(first.conversationsImported, 1);
+
+  const second = await importConversations({
+    conversations: [{
+      id: 'dup_meta_chat',
+      folderName: 'dup_meta_chat',
+      title: 'Real Title',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [message(8, 8, 'A', 'hello')],
+      sourcePath: 'messages/inbox/dup_meta_chat',
+      messageCount: 1,
+      lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null,
+      source: 'zip',
+    }],
+    media: [],
+    errors: [],
+  });
+  assert.equal(second.conversationsImported, 0);
+  assert.equal(second.conversationsUpdated, 1);
+  assert.equal(second.messagesImported, 0);
+  assert.equal(second.duplicates, 1);
+  const conv = (await getConversations()).find(({ id }) => id === 'dup_meta_chat');
+  assert.equal(conv.title, 'Real Title');
+  assert.deepEqual(conv.participants.map((p) => p.name), ['A', 'B']);
+  await deleteTestDatabase();
+});
+
 test('ZIP-only and recent sync timestamps produce the supplied status labels', async () => {
   const { getSyncStatusMeta } = await import('./src/services/db.js');
   assert.equal(typeof getSyncStatusMeta, 'function');
