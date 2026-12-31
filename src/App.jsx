@@ -532,11 +532,20 @@ export default function App() {
     }
   };
 
+  const currentReadMatches = Boolean(selectedId)
+    && messagesState.id === selectedId
+    && messagesState.version === messagesVersion;
+  const messagesPending = Boolean(selectedId) && (!currentReadMatches || messagesState.status === 'loading');
+  const messagesReady = currentReadMatches && messagesState.status === 'ready';
+  const messagesError = currentReadMatches && messagesState.status === 'error' ? messagesState.error : '';
+  const selectedMessages = messagesReady ? messagesState.messages : EMPTY_MESSAGES;
+
   const handleDeleteConversation = async (conversationId) => {
     if (writeLockRef.current) return false;
     writeLockRef.current = true;
     setBusy(true);
     setStorageError('');
+    setViewerRequest((current) => (current?.conversationId === conversationId ? null : current));
     try {
       releaseSearchSession();
       await deleteConversation(conversationId);
@@ -560,6 +569,9 @@ export default function App() {
     writeLockRef.current = true;
     setBusy(true);
     setStorageError('');
+    if (!messagesReady) {
+      setViewerRequest(null);
+    }
     try {
       releaseSearchSession();
       await clearAllData();
@@ -583,13 +595,6 @@ export default function App() {
 
 
   const hasConversations = conversations.length > 0;
-  const currentReadMatches = Boolean(selectedId)
-    && messagesState.id === selectedId
-    && messagesState.version === messagesVersion;
-  const messagesPending = Boolean(selectedId) && (!currentReadMatches || messagesState.status === 'loading');
-  const messagesReady = currentReadMatches && messagesState.status === 'ready';
-  const messagesError = currentReadMatches && messagesState.status === 'error' ? messagesState.error : '';
-  const selectedMessages = messagesReady ? messagesState.messages : EMPTY_MESSAGES;
   const inputAction = hasConversations
     ? <UploadZone compact inputRef={inputRef} onFile={handleImport} busy={busy} />
     : null;

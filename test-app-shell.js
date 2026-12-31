@@ -1483,6 +1483,8 @@ test('App tracks selected message reads by conversation/version, ignores stale r
   };
 
   const pendingReads = [];
+  const pendingDeletes = [];
+  const pendingClears = [];
   const convs = [
     { id: 'A', title: 'Chat A', participants: ['A'], messageCount: 2, lastTimestamp: 1 },
     { id: 'B', title: 'Chat B', participants: ['B'], messageCount: 1000, lastTimestamp: 2 },
@@ -1505,8 +1507,8 @@ test('App tracks selected message reads by conversation/version, ignores stale r
       __esModule: true,
       getConversations: async () => convs,
       getMessages: (id) => new Promise((resolve, reject) => pendingReads.push({ id, resolve, reject })),
-      deleteConversation: async () => ({}),
-      clearAllData: async () => {},
+      deleteConversation: (id) => new Promise((resolve) => pendingDeletes.push({ id, resolve })),
+      clearAllData: () => new Promise((resolve) => pendingClears.push({ resolve })),
       getStorageInfo: async () => null,
       requestPersistentStorage: async () => false,
       importConversations: async () => ({}),
@@ -1607,6 +1609,33 @@ test('App tracks selected message reads by conversation/version, ignores stale r
   assert.equal(p.messagesReady, true);
   assert.equal(p.selectedMessages.length, 0);
   assert.match(renderShell(p), /data-viewer-count="0"/, 'True empty ready read may mount viewer');
+
+  // Queued viewerRequest must clear immediately before async delete/clear resolves so late reads do not flash open.
+  p.setSelectedId('B');
+  p.setViewerRequest({ conversationId: 'B' });
+  p = render(); // starts read B #6
+  const readBDelete = pendingReads[6];
+  const delPromise = p.handleDeleteConversation('B');
+  readBDelete.resolve([{ sender_name: 'B', content: 'late', timestamp_ms: 2 }]);
+  await flush();
+  p = render();
+  assert.doesNotMatch(renderShell(p), /data-viewer-count/, 'Queued viewerRequest must not flash open during delete');
+  pendingDeletes[0].resolve({ messages: 1, media: 0 });
+  await delPromise;
+  p = render();
+
+  p.setSelectedId('A');
+  p.setViewerRequest({ conversationId: 'A' });
+  p = render(); // starts read A #7 (or refreshed)
+  const readAClear = pendingReads[pendingReads.length - 1];
+  const clearPromise = p.handleClearAllData();
+  readAClear.resolve([{ sender_name: 'A', content: 'late', timestamp_ms: 3 }]);
+  await flush();
+  p = render();
+  assert.doesNotMatch(renderShell(p), /data-viewer-count/, 'Queued viewerRequest must not flash open during clearAllData');
+  pendingClears[0].resolve();
+  await clearPromise;
+  p = render();
 
   // When no conversation is selected, viewer must not mount even if a stale viewerRequest lingers
   p.setSelectedId(null);
