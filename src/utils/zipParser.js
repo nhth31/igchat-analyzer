@@ -199,9 +199,9 @@ function indexArchive(zip) {
   return { filesByConversation, filesByBasename };
 }
 
-function stripArchiveRoot(entryPath) {
-  const match = entryPath.match(/^(.*?)((?:your_instagram_activity\/)?messages\/.*)$/i);
-  return match && match[1] ? match[2] : entryPath;
+function getArchiveRoot(folderPath) {
+  const match = normalizePath(folderPath).match(/^(.*?)((?:your_instagram_activity\/)?messages\/.*)$/i);
+  return match ? match[1].replace(/\/+$/, '') : '';
 }
 
 async function readConversation(group, zip, filesByBasename, errors) {
@@ -223,22 +223,30 @@ async function readConversation(group, zip, filesByBasename, errors) {
   const participantNames = new Set();
   const resolvedMedia = new Map();
   const isMerged = group.sourcePaths.length > 1;
+  const commonArchiveRoot = isMerged
+    ? (() => {
+      const roots = group.sourcePaths.map(getArchiveRoot);
+      return roots.every((root) => root === roots[0]) ? roots[0] : null;
+    })()
+    : null;
   let validChunks = 0;
 
   const resolveChunkMediaRef = (item, chunkFolder) => {
     const uri = item?.uri;
     if (typeof uri !== 'string' || !uri) return;
     const normalizedUri = normalizePath(uri);
+    const isCanonicalMetaPath = /^(?:your_instagram_activity\/)?messages\//i.test(normalizedUri);
     const zipEntry = resolveMediaEntry(zip, filesByBasename, [chunkFolder], uri)
-      || (isMerged ? resolveMediaEntry(zip, filesByBasename, group.sourcePaths, uri) : null);
+      || (isMerged && isCanonicalMetaPath ? resolveMediaEntry(zip, filesByBasename, group.sourcePaths, uri) : null);
     if (!zipEntry) return;
 
     let storagePath = uri;
-    if (isMerged && !/^(?:your_instagram_activity\/)?messages\//i.test(normalizedUri)) {
+    if (isMerged && !isCanonicalMetaPath) {
       const entryPath = normalizePath(zipEntry.name);
-      const stripped = stripArchiveRoot(entryPath);
-      const existingEntry = resolvedMedia.get(stripped);
-      storagePath = existingEntry && existingEntry !== zipEntry ? entryPath : stripped;
+      const prefix = commonArchiveRoot ? `${commonArchiveRoot}/` : '';
+      storagePath = commonArchiveRoot !== null && entryPath.startsWith(prefix)
+        ? (prefix ? entryPath.slice(prefix.length) : entryPath)
+        : entryPath;
       item.uri = storagePath;
     }
     resolvedMedia.set(storagePath, zipEntry);

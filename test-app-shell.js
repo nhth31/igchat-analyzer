@@ -989,3 +989,96 @@ test('App write handlers serialize import, sample, delete, and clear operations 
   assert.equal(await props.handleDeleteConversation('c1'), true);
   assert.equal(deleteCalls, 1);
 });
+
+test('App handleImport refreshes committed partial imports and storage info when importMetaZip rejects', async () => {
+  const source = await readFile(new URL('./src/App.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const realReact = nodeRequire('react');
+
+  const refs = [];
+  const states = [];
+  let refIdx = 0;
+  let stateIdx = 0;
+  const mockReact = {
+    ...realReact,
+    useRef(init) {
+      const i = refIdx++;
+      if (!(i in refs)) refs[i] = { current: init };
+      return refs[i];
+    },
+    useState(init) {
+      const i = stateIdx++;
+      if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+      const setState = (val) => {
+        states[i] = typeof val === 'function' ? val(states[i]) : val;
+      };
+      return [states[i], setState];
+    },
+    useEffect() {},
+    useMemo(fn) { return fn(); },
+    useCallback(fn) { return fn; },
+  };
+
+  let getConversationsCalls = 0;
+  let getStorageInfoCalls = 0;
+  const mocks = {
+    react: mockReact,
+    './components/Navbar.jsx': () => null,
+    './components/Sidebar.jsx': () => null,
+    './components/UploadZone.jsx': () => null,
+    './components/MobileBottomNav.jsx': () => null,
+    './components/MessageViewerModal.jsx': () => null,
+    './components/SettingsModal.jsx': () => null,
+    './components/ErrorBoundary.jsx': ({ children }) => children,
+    './components/cards/OverviewStats.jsx': () => null,
+    './components/cards/TimelineCard.jsx': () => null,
+    './components/cards/HabitTimeCard.jsx': () => null,
+    './components/cards/TopWordsCard.jsx': () => null,
+    './components/cards/MemoriesCalendarView.jsx': () => null,
+    './services/db.js': {
+      __esModule: true,
+      getConversations: async () => {
+        getConversationsCalls += 1;
+        return [{ id: 'partial', title: 'Partial', participants: [], messageCount: 1, lastTimestamp: 1 }];
+      },
+      getMessages: async () => [],
+      deleteConversation: async () => ({ messages: 0, media: 0 }),
+      clearAllData: async () => {},
+      getStorageInfo: async () => {
+        getStorageInfoCalls += 1;
+        return { usage: 10, quota: 100 };
+      },
+      requestPersistentStorage: async () => false,
+      importConversations: async () => ({}),
+    },
+    './services/analyzerClient.js': { __esModule: true, releaseSearchSession: () => {} },
+    './utils/importFlow.js': {
+      __esModule: true,
+      importMetaZip: async () => { throw new Error('stream crashed'); },
+    },
+    './utils/sampleDataset.js': { __esModule: true, createSampleDataset: () => ({ conversations: [], media: [], errors: [] }) },
+    './utils/settings.js': {
+      __esModule: true,
+      applyLanguage: () => 'vi',
+      applyMediaSizeSettings: () => {},
+      applyTheme: (theme) => theme || 'dark',
+      loadAppSettings: () => ({ language: 'vi', allowExternalMediaPreview: false, mediaSizes: { gif: 280, sticker: 24, image: 320, video: 360 } }),
+      readCurrentTheme: () => 'dark',
+      saveAppSettings: (next) => next,
+    },
+    './utils/i18n.js': await import('./src/utils/i18n.js'),
+    './hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
+    './hooks/useAnalyzerWorker.js': { __esModule: true, useAnalyzerWorker: () => ({ stats: { totalMessages: 0, messageRatio: {} }, vocabulary: { topWords: [], topEmojis: [] }, isLoading: false }) },
+    'lucide-react': { __esModule: true },
+  };
+  new Function('require', 'module', 'exports', code)((id) => mocks[id] || nodeRequire(id), loaded, loaded.exports);
+  const App = loaded.exports.default;
+
+  const props = App().props.children.props;
+  assert.equal(await props.handleImport({ name: 'bad.zip' }), false);
+  assert.equal(getConversationsCalls, 1);
+  assert.equal(getStorageInfoCalls, 1);
+  assert.equal(states.includes('stream crashed'), true);
+});

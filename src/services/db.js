@@ -187,11 +187,28 @@ async function loadExistingKeys(db, storeName, indexName, keyOrRange) {
   return new Set(keys);
 }
 
-function scheduleConversationMetadataUpdate(transaction, conversation, trackedConversations, transactionCounts) {
+function safePut(transaction, store, record) {
+  try {
+    store.put(record);
+    return true;
+  } catch {
+    try {
+      transaction.abort();
+    } catch {
+      // Transaction may already be inactive or aborted
+    }
+    return false;
+  }
+}
+
+function scheduleConversationMetadataUpdate(transaction, conversation, trackedConversations, transactionCounts, addedCount = null) {
   const store = transaction.objectStore('conversations');
   const messagesStore = transaction.objectStore('messages');
   const request = store.get(conversation.id);
-  const countRequest = messagesStore.index('conversationId').count(IDBKeyRange.only(conversation.id));
+  const useDeltaCount = addedCount !== null && trackedConversations.has(conversation.id);
+  const countRequest = useDeltaCount
+    ? null
+    : messagesStore.index('conversationId').count(IDBKeyRange.only(conversation.id));
   const latestRequest = messagesStore.index('conv_time').openKeyCursor(
     IDBKeyRange.bound([conversation.id, Number.MIN_SAFE_INTEGER], [conversation.id, Number.MAX_SAFE_INTEGER]),
     'prev',
@@ -200,32 +217,24 @@ function scheduleConversationMetadataUpdate(transaction, conversation, trackedCo
   let existing;
   let existingDone = false;
   let storedMessageCount = 0;
-  let countDone = false;
+  let countDone = useDeltaCount;
   let latestTimestamp = null;
   let latestDone = false;
 
   const finalize = () => {
     if (!existingDone || !countDone || !latestDone) return;
+    const messageCount = useDeltaCount ? (Number(existing?.messageCount) || 0) + addedCount : storedMessageCount;
     const { messages: _messages, ...metadata } = conversation;
     const record = {
       ...existing,
       ...metadata,
       title: resolveTitle(existing, conversation),
       participants: mergeParticipants(existing?.participants, conversation.participants),
-      messageCount: storedMessageCount,
-      lastTimestamp: storedMessageCount > 0 ? latestTimestamp : null,
+      messageCount,
+      lastTimestamp: messageCount > 0 ? latestTimestamp : null,
       lastSyncedAt: conversation.lastSyncedAt ?? existing?.lastSyncedAt ?? null,
     };
-    try {
-      store.put(record);
-    } catch {
-      try {
-        transaction.abort();
-      } catch {
-        // Transaction may already be inactive or aborted
-      }
-      return;
-    }
+    if (!safePut(transaction, store, record)) return;
     if (!trackedConversations.has(conversation.id)) {
       if (existing) transactionCounts.conversationsUpdated += 1;
       else transactionCounts.conversationsImported += 1;
@@ -237,17 +246,27 @@ function scheduleConversationMetadataUpdate(transaction, conversation, trackedCo
     existingDone = true;
     finalize();
   };
-  countRequest.onsuccess = () => {
-    storedMessageCount = Number(countRequest.result) || 0;
-    countDone = true;
-    finalize();
-  };
+  if (countRequest) {
+    countRequest.onsuccess = () => {
+      storedMessageCount = Number(countRequest.result) || 0;
+      countDone = true;
+      finalize();
+    };
+  }
   latestRequest.onsuccess = () => {
     const cursor = latestRequest.result;
     latestTimestamp = cursor ? cursor.key[1] : null;
     latestDone = true;
     finalize();
   };
+}
+
+function getMediaItemUri(item) {
+  return typeof item === 'string' ? item : item?.uri;
+}
+
+function getMediaBaseName(uri) {
+  return typeof uri === 'string' ? uri.replaceAll('\\', '/').split('/').at(-1) : '';
 }
 
 function hasExplicitReactions(message) {
@@ -274,18 +293,123 @@ function reactionsEqual(left, right) {
   return true;
 }
 
-function hasMediaReferences(message) {
-  return MEDIA_FIELDS.some((field) => Array.isArray(message?.[field]) && message[field].length > 0);
+function addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, fieldKey, index, uri) {
+  if (typeof uri !== 'string' || !uri) return;
+  let state = pendingMediaUpgrades.get(conversationId);
+  if (!state) {
+    state = { entries: new Map(), byUri: new Map() };
+    pendingMediaUpgrades.set(conversationId, state);
+  }
+  let entry = state.entries.get(messageId);
+  if (!entry) {
+    entry = new Map();
+    state.entries.set(messageId, entry);
+  }
+  let slotMap = entry.get(fieldKey);
+  if (!slotMap) {
+    slotMap = new Map();
+    entry.set(fieldKey, slotMap);
+  }
+  let candidates = slotMap.get(index);
+  if (!candidates) {
+    candidates = [];
+    slotMap.set(index, candidates);
+  }
+  const existingIdx = candidates.indexOf(uri);
+  if (existingIdx >= 0) candidates.splice(existingIdx, 1);
+  candidates.push(uri);
+
+  let msgSet = state.byUri.get(uri);
+  if (!msgSet) {
+    msgSet = new Set();
+    state.byUri.set(uri, msgSet);
+  }
+  msgSet.add(messageId);
 }
 
-function mergeMutableIncoming(target, incoming) {
+function queueMessageMediaCandidates(pendingMediaUpgrades, conversationId, messageId, message) {
+  for (const field of MEDIA_FIELDS) {
+    const list = message?.[field];
+    if (!Array.isArray(list)) continue;
+    for (let i = 0; i < list.length; i += 1) {
+      addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, field, i, getMediaItemUri(list[i]));
+    }
+  }
+  if (Array.isArray(message?.reactions)) {
+    for (let i = 0; i < message.reactions.length; i += 1) {
+      addMediaCandidate(
+        pendingMediaUpgrades,
+        conversationId,
+        messageId,
+        'sticker',
+        i,
+        message.reactions[i]?.sticker_reaction?.uri,
+      );
+    }
+  }
+}
+
+function findMatchingStickerUri(existingReactions, incomingReaction, index) {
+  if (!Array.isArray(existingReactions)) return null;
+  const incomingUri = incomingReaction?.sticker_reaction?.uri;
+  if (typeof incomingUri !== 'string' || !incomingUri) return null;
+  const atSameIndex = existingReactions[index];
+  if (
+    atSameIndex?.sticker_reaction?.uri
+    && atSameIndex.actor === incomingReaction.actor
+    && atSameIndex.timestamp === incomingReaction.timestamp
+  ) {
+    return atSameIndex.sticker_reaction.uri;
+  }
+  const targetBase = getMediaBaseName(incomingUri);
+  for (const candidate of existingReactions) {
+    const uri = candidate?.sticker_reaction?.uri;
+    if (
+      typeof uri === 'string'
+      && uri
+      && candidate.actor === incomingReaction.actor
+      && candidate.timestamp === incomingReaction.timestamp
+      && getMediaBaseName(uri) === targetBase
+    ) {
+      return uri;
+    }
+  }
+  return null;
+}
+
+function mergePendingDuplicate(target, incoming, pendingMediaUpgrades, conversationId, messageId) {
   if (hasExplicitReactions(incoming)) {
-    target.reactions = incoming.reactions;
+    const prevReactions = Array.isArray(target.reactions) ? target.reactions : null;
+    target.reactions = incoming.reactions.map((item, i) => {
+      const existingStickerUri = findMatchingStickerUri(prevReactions, item, i);
+      const incomingStickerUri = item?.sticker_reaction?.uri;
+      if (existingStickerUri && incomingStickerUri && existingStickerUri !== incomingStickerUri) {
+        addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, 'sticker', i, existingStickerUri);
+        addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, 'sticker', i, incomingStickerUri);
+        return { ...item, sticker_reaction: { ...item.sticker_reaction, uri: existingStickerUri } };
+      }
+      return item;
+    });
   }
   for (const field of MEDIA_FIELDS) {
-    if (Array.isArray(incoming?.[field]) && incoming[field].length > 0) {
-      target[field] = incoming[field];
+    const incomingList = incoming?.[field];
+    if (!Array.isArray(incomingList) || incomingList.length === 0) continue;
+    if (!Array.isArray(target[field]) || target[field].length === 0) {
+      target[field] = [...incomingList];
+      continue;
     }
+    const nextList = [...target[field]];
+    for (let i = 0; i < incomingList.length; i += 1) {
+      const existingUri = getMediaItemUri(nextList[i]);
+      const incomingUri = getMediaItemUri(incomingList[i]);
+      if (!existingUri && incomingUri) {
+        nextList[i] = incomingList[i];
+      } else if (existingUri && incomingUri && existingUri !== incomingUri) {
+        addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, field, i, existingUri);
+        addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, field, i, incomingUri);
+      }
+    }
+    target[field] = nextList;
   }
 }
 
@@ -299,7 +423,7 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
     const id = generateMessageKey(conversationId, message);
     if (pendingById.has(id)) {
       duplicates += 1;
-      mergeMutableIncoming(pendingById.get(id), message);
+      mergePendingDuplicate(pendingById.get(id), message, pendingMediaUpgrades, conversationId, id);
       continue;
     }
     if (existingKeys.has(id)) {
@@ -307,16 +431,7 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
       if (hasExplicitReactions(message)) {
         reactionUpdates.set(id, message.reactions);
       }
-      if (hasMediaReferences(message)) {
-        let convQueue = pendingMediaUpgrades.get(conversationId);
-        if (!convQueue) {
-          convQueue = new Map();
-          pendingMediaUpgrades.set(conversationId, convQueue);
-        }
-        const prev = convQueue.get(id);
-        if (prev) mergeMutableIncoming(prev, message);
-        else convQueue.set(id, { ...message });
-      }
+      queueMessageMediaCandidates(pendingMediaUpgrades, conversationId, id, message);
       continue;
     }
     pendingById.set(id, { ...message, id, conversationId });
@@ -327,9 +442,11 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
     return Promise.resolve();
   }
 
+  const stores = reactionUpdates.size > 0 ? ['messages', 'conversations', 'media'] : ['messages', 'conversations'];
   const transactionCounts = { conversationsImported: 0, conversationsUpdated: 0 };
-  return runTransactionOnDb(db, ['messages', 'conversations'], 'readwrite', (transaction) => {
+  return runTransactionOnDb(db, stores, 'readwrite', (transaction) => {
     const store = transaction.objectStore('messages');
+    const mediaStore = reactionUpdates.size > 0 ? transaction.objectStore('media') : null;
     for (const record of pendingById.values()) {
       store.put(record);
     }
@@ -337,11 +454,44 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
       const getReq = store.get(id);
       getReq.onsuccess = () => {
         const existing = getReq.result;
-        if (!existing || reactionsEqual(existing.reactions, reactions)) return;
-        store.put({ ...existing, reactions });
+        if (!existing) return;
+        const stickerChecks = [];
+        for (let i = 0; i < reactions.length; i += 1) {
+          const existingUri = findMatchingStickerUri(existing.reactions, reactions[i], i);
+          const incomingUri = reactions[i]?.sticker_reaction?.uri;
+          if (existingUri && incomingUri && existingUri !== incomingUri) {
+            stickerChecks.push({ index: i, existingUri, incomingUri });
+          }
+        }
+        const commitReactions = (resolvedReactions) => {
+          if (reactionsEqual(existing.reactions, resolvedReactions)) return;
+          safePut(transaction, store, { ...existing, reactions: resolvedReactions });
+        };
+        if (stickerChecks.length === 0) {
+          commitReactions(reactions);
+          return;
+        }
+        const resolved = reactions.map((item) => (item && typeof item === 'object' ? { ...item } : item));
+        let remaining = stickerChecks.length;
+        for (const check of stickerChecks) {
+          const keyReq = mediaStore.getKey(mediaId(conversationId, check.incomingUri));
+          keyReq.onsuccess = () => {
+            if (keyReq.result === undefined) {
+              resolved[check.index] = {
+                ...resolved[check.index],
+                sticker_reaction: {
+                  ...resolved[check.index].sticker_reaction,
+                  uri: check.existingUri,
+                },
+              };
+            }
+            remaining -= 1;
+            if (remaining === 0) commitReactions(resolved);
+          };
+        }
       };
     }
-    scheduleConversationMetadataUpdate(transaction, conversation, trackedConversations, transactionCounts);
+    scheduleConversationMetadataUpdate(transaction, conversation, trackedConversations, transactionCounts, pendingById.size);
     return pendingById.size;
   }).then((committedCount) => {
     for (const key of pendingById.keys()) existingKeys.add(key);
@@ -353,75 +503,112 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
   });
 }
 
-async function reconcileMediaUpgrades(db, conversationId, pendingMap) {
-  if (!pendingMap || pendingMap.size === 0) return;
-  const satisfiedIds = [];
+async function reconcileMediaUpgrades(db, conversationId, state, targetUris = null) {
+  if (!state || state.entries.size === 0) return;
+  let targetIds;
+  if (targetUris !== null) {
+    targetIds = new Set();
+    for (const uri of targetUris) {
+      const ids = state.byUri.get(uri);
+      if (!ids) continue;
+      for (const id of ids) targetIds.add(id);
+    }
+    if (targetIds.size === 0) return;
+  } else {
+    targetIds = state.entries.keys();
+  }
+
   await runTransactionOnDb(db, ['messages', 'media'], 'readwrite', (transaction) => {
     const messagesStore = transaction.objectStore('messages');
     const mediaStore = transaction.objectStore('media');
-    for (const [id, incoming] of pendingMap.entries()) {
+    for (const id of targetIds) {
+      const entry = state.entries.get(id);
+      if (!entry) continue;
       const getReq = messagesStore.get(id);
       getReq.onsuccess = () => {
         const existing = getReq.result;
-        if (!existing) {
-          satisfiedIds.push(id);
-          return;
-        }
-        const checks = [];
-        for (const field of MEDIA_FIELDS) {
-          const incomingList = incoming[field];
-          const existingList = existing[field];
-          if (!Array.isArray(incomingList) || !Array.isArray(existingList)) continue;
-          const limit = Math.min(existingList.length, incomingList.length);
-          for (let i = 0; i < limit; i += 1) {
-            const existingUri = typeof existingList[i] === 'string' ? existingList[i] : existingList[i]?.uri;
-            const incomingUri = typeof incomingList[i] === 'string' ? incomingList[i] : incomingList[i]?.uri;
-            if (incomingUri && incomingUri !== existingUri) {
-              checks.push({ field, index: i, incomingUri });
+        if (!existing) return;
+        const slots = [];
+        for (const [fieldKey, slotMap] of entry.entries()) {
+          for (const [index, candidates] of slotMap.entries()) {
+            if (targetUris !== null && !candidates.some((uri) => targetUris.has(uri))) continue;
+            if (fieldKey === 'sticker') {
+              if (!existing.reactions?.[index]?.sticker_reaction) continue;
+            } else if (!Array.isArray(existing[fieldKey]) || index >= existing[fieldKey].length) {
+              continue;
             }
+            const currentUri = fieldKey === 'sticker'
+              ? existing.reactions[index].sticker_reaction.uri
+              : getMediaItemUri(existing[fieldKey][index]);
+            slots.push({ fieldKey, index, candidates, currentUri });
           }
         }
-        if (checks.length === 0) {
-          satisfiedIds.push(id);
-          return;
-        }
-        let remaining = checks.length;
-        let unresolved = 0;
-        const updates = [];
-        for (const check of checks) {
-          const keyReq = mediaStore.getKey(mediaId(conversationId, check.incomingUri));
-          keyReq.onsuccess = () => {
-            if (keyReq.result !== undefined) updates.push(check);
-            else unresolved += 1;
-            remaining -= 1;
-            if (remaining > 0) return;
-            if (updates.length > 0) {
-              const next = { ...existing };
-              const clonedFields = new Set();
-              for (const { field, index, incomingUri } of updates) {
-                if (!clonedFields.has(field)) {
-                  next[field] = [...existing[field]];
-                  clonedFields.add(field);
-                }
-                const prevItem = next[field][index];
-                next[field][index] = typeof prevItem === 'string'
-                  ? incomingUri
-                  : { ...prevItem, uri: incomingUri };
+        if (slots.length === 0) return;
+
+        let remainingChecks = 0;
+        const slotResults = slots.map((slot) => new Array(slot.candidates.length).fill(false));
+        for (const slot of slots) remainingChecks += slot.candidates.length;
+
+        const finishChecks = () => {
+          remainingChecks -= 1;
+          if (remainingChecks > 0) return;
+          let next = null;
+          const clonedFields = new Set();
+          for (let s = 0; s < slots.length; s += 1) {
+            const { fieldKey, index, candidates, currentUri } = slots[s];
+            const found = slotResults[s];
+            let chosen = null;
+            for (let c = candidates.length - 1; c >= 0; c -= 1) {
+              if (found[c]) {
+                chosen = candidates[c];
+                break;
               }
-              messagesStore.put(next);
             }
-            if (unresolved === 0) satisfiedIds.push(id);
-          };
+            if (!chosen || chosen === currentUri) continue;
+            if (!next) next = { ...existing };
+            if (fieldKey === 'sticker') {
+              if (!clonedFields.has('reactions')) {
+                next.reactions = [...existing.reactions];
+                clonedFields.add('reactions');
+              }
+              const prevReaction = next.reactions[index];
+              next.reactions[index] = {
+                ...prevReaction,
+                sticker_reaction: { ...prevReaction.sticker_reaction, uri: chosen },
+              };
+            } else {
+              if (!clonedFields.has(fieldKey)) {
+                next[fieldKey] = [...existing[fieldKey]];
+                clonedFields.add(fieldKey);
+              }
+              const prevItem = next[fieldKey][index];
+              next[fieldKey][index] = typeof prevItem === 'string'
+                ? chosen
+                : { ...prevItem, uri: chosen };
+            }
+          }
+          if (next) safePut(transaction, messagesStore, next);
+        };
+
+        for (let s = 0; s < slots.length; s += 1) {
+          const { candidates } = slots[s];
+          for (let c = 0; c < candidates.length; c += 1) {
+            const keyReq = mediaStore.getKey(mediaId(conversationId, candidates[c]));
+            keyReq.onsuccess = () => {
+              slotResults[s][c] = keyReq.result !== undefined;
+              finishChecks();
+            };
+          }
         }
       };
     }
   });
-  for (const id of satisfiedIds) pendingMap.delete(id);
 }
 
 function persistMediaBatch(db, mediaRecords, existingKeys, summary) {
   const records = [];
   const batchKeys = [];
+  const batchPaths = [];
   const seenInBatch = new Set();
 
   for (const item of mediaRecords) {
@@ -429,10 +616,11 @@ function persistMediaBatch(db, mediaRecords, existingKeys, summary) {
     if (seenInBatch.has(id) || existingKeys.has(id)) continue;
     seenInBatch.add(id);
     batchKeys.push(id);
+    batchPaths.push(item.path);
     records.push({ ...item, id });
   }
 
-  if (records.length === 0) return Promise.resolve();
+  if (records.length === 0) return Promise.resolve([]);
 
   return runTransactionOnDb(db, 'media', 'readwrite', (transaction) => {
     const store = transaction.objectStore('media');
@@ -443,6 +631,7 @@ function persistMediaBatch(db, mediaRecords, existingKeys, summary) {
   }).then((committedCount) => {
     for (const key of batchKeys) existingKeys.add(key);
     summary.mediaImported += committedCount;
+    return batchPaths;
   });
 }
 
@@ -554,21 +743,22 @@ export async function openImportSession(seedErrors = []) {
         mediaKeys.set(conversationId, existingKeys);
       }
 
+      const committedUris = new Set();
       for (const batch of splitBatches(mediaList)) {
-        await persistMediaBatch(db, batch, existingKeys, summary);
+        const paths = await persistMediaBatch(db, batch, existingKeys, summary);
+        for (const path of paths) committedUris.add(path);
       }
       const pending = pendingMediaUpgrades.get(conversationId);
-      if (pending?.size) {
-        await reconcileMediaUpgrades(db, conversationId, pending);
-        if (pending.size === 0) pendingMediaUpgrades.delete(conversationId);
+      if (pending?.entries.size && committedUris.size > 0) {
+        await reconcileMediaUpgrades(db, conversationId, pending, committedUris);
       }
     },
 
     async saveConversation(conversation) {
       const pending = pendingMediaUpgrades.get(conversation.id);
-      if (pending?.size) {
-        await reconcileMediaUpgrades(db, conversation.id, pending);
-        if (pending.size === 0) pendingMediaUpgrades.delete(conversation.id);
+      if (pending?.entries.size) {
+        await reconcileMediaUpgrades(db, conversation.id, pending, null);
+        pendingMediaUpgrades.delete(conversation.id);
       }
       await persistConversation(db, conversation, trackedConversations, summary);
     },
