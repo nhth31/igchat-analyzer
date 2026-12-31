@@ -673,7 +673,8 @@ async function reconcileMediaUpgrades(db, conversationId, state, targetUris, exi
   }
   if (targetIds.length === 0) return;
 
-  await runTransactionOnDb(db, 'messages', 'readwrite', (transaction, abortWith) => {
+  const updates = [];
+  await runTransactionOnDb(db, 'messages', 'readonly', (transaction) => {
     const messagesStore = transaction.objectStore('messages');
     for (const id of targetIds) {
       const entry = state.entries.get(id);
@@ -703,8 +704,17 @@ async function reconcileMediaUpgrades(db, conversationId, state, targetUris, exi
           slot.candidates.map((uri) => existingMediaKeys.has(mediaId(conversationId, uri))),
         );
         const next = applyMediaSlotChoices(existing, slots, slotResults);
-        if (next) safePut(transaction, messagesStore, next, abortWith);
+        if (next) updates.push(next);
       };
+    }
+  });
+
+  if (updates.length === 0) return;
+
+  await runTransactionOnDb(db, 'messages', 'readwrite', (transaction, abortWith) => {
+    const messagesStore = transaction.objectStore('messages');
+    for (const record of updates) {
+      if (!safePut(transaction, messagesStore, record, abortWith)) return;
     }
   });
 }

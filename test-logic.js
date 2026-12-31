@@ -2132,6 +2132,31 @@ test('parseMetaZip keeps canonical Meta media URIs distinct across wrapped and u
   assert.notEqual(spOldUri, spNewUri);
   assert.equal(sameParentParsed.media.find((m) => m.path === spOldUri).blob.size, 2);
   assert.equal(sameParentParsed.media.find((m) => m.path === spNewUri).blob.size, 3);
+
+  // Missing your_instagram_activity/messages/ URI must not double the prefix, and missing relative URI must not hit stray file outside messages/
+  const sameParentMissArchive = await makeArchive(async (zip) => {
+    zip.file('backup/messages/inbox/duo_spm/message_1.json', JSON.stringify({
+      title: 'Same Parent Miss', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'A', timestamp_ms: 1000, content: 'old' }],
+    }));
+    zip.file('backup/your_instagram_activity/messages/inbox/duo_spm/message_1.json', JSON.stringify({
+      title: 'duo_spm', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'B', timestamp_ms: 2000, content: 'miss-canon', photos: [{ uri: 'your_instagram_activity/messages/inbox/duo_spm/photos/missing.jpg' }] },
+        { sender_name: 'B', timestamp_ms: 3000, content: 'miss-rel', photos: [{ uri: 'photos/stray.jpg' }] },
+      ],
+    }));
+    zip.file('backup/your_instagram_activity/photos/stray.jpg', Uint8Array.from([7, 7]));
+  });
+  const sameParentMissParsed = await parseMetaZip(sameParentMissArchive);
+  const expectedMissing = 'backup/your_instagram_activity/messages/inbox/duo_spm/photos/missing.jpg';
+  assert.equal(
+    sameParentMissParsed.conversations[0].messages.find((m) => m.content === 'miss-canon').photos[0].uri,
+    expectedMissing,
+  );
+  assert.equal(sameParentMissParsed.errors.some((e) => e.category === 'media' && e.path === expectedMissing), true);
+  assert.equal(sameParentMissParsed.media.length, 0);
+  assert.equal(sameParentMissParsed.errors.some((e) => e.category === 'media' && e.path.endsWith('photos/stray.jpg')), true);
 });
 
 test('reimporting duplicate messages updates explicit reactions and preserves them when omitted', async () => {
