@@ -1,11 +1,9 @@
 const REACTION_PATTERNS = [
-  /^Reacted\s+.*to your message$/i,
-  /^Reacted\s+to your message/i,
-  /^Đã bày tỏ cảm xúc\s+.*về tin nhắn của bạn$/i,
-  /^Đã bày tỏ cảm xúc\s+về tin nhắn của bạn/i,
-  /^Đã phản ứng\s+.*với tin nhắn của bạn$/i,
-  /^Liked a message$/i,
-  /^Đã thích một tin nhắn$/i,
+  /^Reacted\s+.*to your message\.?$/iu,
+  /^Đã bày tỏ cảm xúc\s+.*về tin nhắn của bạn\.?$/iu,
+  /^Đã phản ứng\s+.*với tin nhắn của bạn\.?$/iu,
+  /^Liked a message\.?$/iu,
+  /^Đã thích một tin nhắn\.?$/iu,
 ];
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -18,14 +16,6 @@ export function isReactionMessage(message) {
 }
 
 export const isReactionMessageJs = isReactionMessage;
-
-function getLocalDayKey(timestamp) {
-  const date = new Date(timestamp);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
 
 function formatDate(dayKey) {
   const [year, month, day] = dayKey.split('-');
@@ -72,15 +62,6 @@ function normalizeStatsOptions(options) {
   return { initiatorResetHour, maxResponseHours, excludeReactions };
 }
 
-function getInitiatorCycleKey(timestamp, resetHour) {
-  // Trừ resetHour tiếng để chu kỳ từ resetHour:00 hôm nay đến trước resetHour:00 hôm sau thành 1 ngày
-  const date = new Date(timestamp - resetHour * 60 * 60 * 1000);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
 export function calculateConversationStats(messages = [], participants = [], options = {}) {
   const { initiatorResetHour, maxResponseHours, excludeReactions } = normalizeStatsOptions(options);
   const maxResponseMs = maxResponseHours * 60 * 60 * 1000;
@@ -124,9 +105,13 @@ export function calculateConversationStats(messages = [], participants = [], opt
     if (!Object.hasOwn(hourlyDistribution, sender)) setOwn(hourlyDistribution, sender, emptyHours());
 
     const date = new Date(timestamp);
-    hourlyDistribution[sender][getHourBucket(date.getHours())] += 1;
+    const year = date.getFullYear();
+    const month = date.getMonth();
+    const dayNum = date.getDate();
+    const hour = date.getHours();
+    hourlyDistribution[sender][getHourBucket(hour)] += 1;
 
-    const key = getLocalDayKey(timestamp);
+    const key = `${String(year).padStart(4, '0')}-${String(month + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
     if (!days.has(key)) {
       days.set(key, {
         key,
@@ -156,10 +141,11 @@ export function calculateConversationStats(messages = [], participants = [], opt
     }
     previousMessage = { sender, timestamp };
 
-    // Người mở lời: tin nhắn đầu tiên sau mốc initiatorResetHour
-    const cycleKey = getInitiatorCycleKey(timestamp, initiatorResetHour);
-    if (!visited3AmCycles.has(cycleKey)) {
-      visited3AmCycles.add(cycleKey);
+    // Người mở lời: dùng ngày lịch địa phương, lùi 1 ngày nếu giờ địa phương nhỏ hơn initiatorResetHour
+    const dayOrd = Date.UTC(year, month, dayNum) / DAY_MS;
+    const cycleOrd = hour < initiatorResetHour ? dayOrd - 1 : dayOrd;
+    if (!visited3AmCycles.has(cycleOrd)) {
+      visited3AmCycles.add(cycleOrd);
       totalInitiations += 1;
       initiatorCounts.set(sender, (initiatorCounts.get(sender) || 0) + 1);
     }

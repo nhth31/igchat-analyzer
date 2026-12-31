@@ -79,19 +79,28 @@ impl ArenaHaystacks {
                 }
             }
         } else if is_nfc_quick(content.chars()) == IsNormalized::Yes {
-            for ch in content.chars() {
-                if ch.is_ascii() {
-                    self.data.push(ch.to_ascii_lowercase());
-                } else {
-                    for lc in ch.to_lowercase() {
-                        self.data.push(lc);
+            if content.contains('Σ') {
+                self.data.push_str(&content.to_lowercase());
+            } else {
+                for ch in content.chars() {
+                    if ch.is_ascii() {
+                        self.data.push(ch.to_ascii_lowercase());
+                    } else {
+                        for lc in ch.to_lowercase() {
+                            self.data.push(lc);
+                        }
                     }
                 }
             }
         } else {
-            for ch in content.nfc() {
-                for lc in ch.to_lowercase() {
-                    self.data.push(lc);
+            let nfc: String = content.nfc().collect();
+            if nfc.contains('Σ') {
+                self.data.push_str(&nfc.to_lowercase());
+            } else {
+                for ch in nfc.chars() {
+                    for lc in ch.to_lowercase() {
+                        self.data.push(lc);
+                    }
                 }
             }
         }
@@ -723,5 +732,38 @@ mod tests {
         };
         let indices = search_transcript_indices(&messages, "e\u{0302}", &options);
         assert!(indices.is_empty());
+    }
+
+    #[test]
+    fn test_indexed_greek_final_sigma() {
+        let inputs = ["ΟΣ", "ΣΟ", "ΟΣΟΣ"];
+        let mut bytes = Vec::new();
+        let mut lens = Vec::new();
+        for s in inputs {
+            bytes.extend_from_slice(s.as_bytes());
+            lens.push(s.len() as u32);
+        }
+        let sids = [0, 1, 0];
+        let senders = vec!["A".to_string(), "B".to_string()];
+        let has_media = [0u8, 0u8, 0u8];
+        let engine = TranscriptSearchEngine::from_packed(&bytes, &lens, &sids, senders, &has_media).unwrap();
+        let contains_opts = SearchOptions {
+            match_mode: Some("contains".to_string()),
+            case_sensitive: Some(false),
+            sender: None,
+            has_media_only: None,
+        };
+        for (q, expected) in [("ΟΣ", 2), ("ος", 2), ("ΣΟ", 2), ("σο", 2), ("ΟΣΟΣ", 1)] {
+            let (total, _) = engine.run_search(q, &contains_opts, None).unwrap();
+            assert_eq!(total, expected, "query {}", q);
+        }
+        let exact_opts = SearchOptions {
+            match_mode: Some("exactWord".to_string()),
+            case_sensitive: Some(false),
+            sender: None,
+            has_media_only: None,
+        };
+        let (_, hits) = engine.run_search("ΟΣ", &exact_opts, None).unwrap();
+        assert_eq!(hits, vec![0]);
     }
 }

@@ -3,6 +3,7 @@ import { packVocabularyContents } from './wasmPack.js';
 import {
   isSystemMessageTextJs,
   analyzeVocabularyJs,
+  byCountThenTerm,
 } from './wordAnalysis.fallback.js';
 
 export { isSystemMessageTextJs, analyzeVocabularyJs };
@@ -15,10 +16,6 @@ export function isSystemMessageText(text) {
     return wasmCore.is_system_message_text(text);
   }
   return isSystemMessageTextJs(text);
-}
-
-function byCountThenTerm(left, right) {
-  return right.count - left.count || left.term.localeCompare(right.term, 'vi');
 }
 
 /** Applies the UI ordering/limit expected from a WASM vocabulary result. */

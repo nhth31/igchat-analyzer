@@ -229,12 +229,31 @@ test('analyzer.worker processes ANALYZE_ALL and SEARCH payloads with WASM/JS par
     assert.equal(posted[1].type, 'SUCCESS');
     assert.equal(posted[1].result.length, 1);
 
-    const { collectSearchWorkerPayload } = await import('./src/utils/wasmPack.js');
+    const { collectSearchWorkerPayload, packAnalyzeMessages } = await import('./src/utils/wasmPack.js');
     const sessionMsgs = [
       { sender_name: 'A', content: 'Chào buổi sáng', timestamp_ms: 1700000000000 },
       { sender_name: 'B', content: 'chào bạn nhé', timestamp_ms: 1700000060000 },
-      { sender_name: 'A', content: 'Chào lần hai', timestamp_ms: 1700000120000 },
+      { sender_name: 'A', content: 'Chào lần hai ΟΣ', timestamp_ms: 1700000120000 },
     ];
+    const packedAll = packAnalyzeMessages(sessionMsgs);
+    await globalThis.self.onmessage({
+      data: {
+        id: 10,
+        type: 'ANALYZE_PACKED',
+        payload: {
+          stats: packedAll.stats,
+          vocabulary: packedAll.vocabulary,
+          participants: ['A', 'B'],
+          analysisOptions: null,
+        },
+      },
+    });
+    const packedResp = posted.pop();
+    assert.equal(packedResp?.id, 10);
+    assert.equal(packedResp?.type, 'SUCCESS');
+    assert.equal(packedResp.result.stats.totalMessages, 3);
+    assert.ok(packedResp.result.vocabulary.topWords.some((w) => w.term === 'ος'));
+
     const searchPayload = collectSearchWorkerPayload(sessionMsgs);
     await globalThis.self.onmessage({
       data: {
@@ -243,6 +262,18 @@ test('analyzer.worker processes ANALYZE_ALL and SEARCH payloads with WASM/JS par
         payload: { sessionId: 42, ...searchPayload },
       },
     });
+    await globalThis.self.onmessage({
+      data: {
+        id: 11,
+        type: 'SEARCH_QUERY',
+        payload: { sessionId: 42, query: 'ΟΣ', options: { matchMode: 'exactWord', caseSensitive: false }, limit: 5 },
+      },
+    });
+    const sigmaResp = posted.pop();
+    assert.equal(sigmaResp?.id, 11);
+    assert.equal(sigmaResp?.type, 'SUCCESS');
+    assert.equal(sigmaResp.result.total, 1);
+    assert.deepEqual(Array.from(sigmaResp.result.indices), [2]);
     await globalThis.self.onmessage({
       data: {
         id: 4,
@@ -298,7 +329,6 @@ test('analyzer.worker processes ANALYZE_ALL and SEARCH payloads with WASM/JS par
     assert.deepEqual(posted[6].result.vocabulary.topEmojis, expectedVocabulary.topEmojis);
 
     // Single-pass ANALYZE_PACKED reusing stats.bytes/lens for vocabulary (vocabulary: null)
-    const { packAnalyzeMessages } = await import('./src/utils/wasmPack.js');
     const singlePass = packAnalyzeMessages(packedMsgs);
     await globalThis.self.onmessage({
       data: {
