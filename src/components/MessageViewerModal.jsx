@@ -15,6 +15,7 @@ import { useSwipeDismiss } from '../hooks/useSwipeDismiss.js';
 import {
   createSearchEngine,
   ensureSearchEngineRaw,
+  findFirstMessageIndexForDay,
   formatTranscriptDate,
   formatTranscriptTime,
   initialTranscriptWindow,
@@ -23,7 +24,7 @@ import {
   transcriptDayKey,
   transcriptWindow,
 } from '../utils/transcriptSearch.js';
-import { ensureSearchSession, querySearchSession } from '../services/analyzerClient.js';
+import { ensureSearchSession, querySearchSession, releaseSearchSession } from '../services/analyzerClient.js';
 import { MessageRow, SearchResult, messageDomId, safeIsoString } from './viewer/MessageRow.jsx';
 
 const PAGE_SIZE = 400;
@@ -80,7 +81,7 @@ export default function MessageViewerModal({
       return sortedMessages.findIndex((m, idx) => (m.id || `${m.timestamp_ms}-${idx}`) === initialMessageId);
     }
     if (initialDate) {
-      return sortedMessages.findIndex((m) => transcriptDayKey(m.timestamp_ms) === initialDate);
+      return findFirstMessageIndexForDay(sortedMessages, initialDate);
     }
     return -1;
   }, [initialDate, initialMessageId, sortedMessages]);
@@ -97,12 +98,13 @@ export default function MessageViewerModal({
   const [returnedFromSearch, setReturnedFromSearch] = useState(false);
   const [visibleStart, setVisibleStart] = useState(computedWindow.start);
   const [visibleEnd, setVisibleEnd] = useState(computedWindow.end);
-  const [pendingScrollId, setPendingScrollId] = useState(() => {
+  const [pendingScrollTarget, setPendingScrollTarget] = useState(() => {
     if (targetInitialIndex >= 0) {
       const msg = sortedMessages[targetInitialIndex];
-      return msg?.id || (msg ? `${msg.timestamp_ms}-${targetInitialIndex}` : '');
+      const key = msg?.id || (msg ? `${msg.timestamp_ms}-${targetInitialIndex}` : '');
+      return key ? { messages: sortedMessages, index: targetInitialIndex, key } : null;
     }
-    return '';
+    return null;
   });
   const [highlightId, setHighlightId] = useState('');
   const [lightbox, setLightbox] = useState(null);
@@ -169,6 +171,12 @@ export default function MessageViewerModal({
       cancelled = true;
     };
   }, [sortedMessages, useWorkerSearch]);
+
+  // If input was unsorted so sortedMessages is a copied array, release its one-off session on unmount
+  useEffect(() => {
+    if (!useWorkerSearch || sortedMessages === messages || sortedMessages.length === 0) return undefined;
+    return () => releaseSearchSession(sortedMessages);
+  }, [messages, sortedMessages, useWorkerSearch]);
 
   useEffect(() => {
     if (!useWorkerSearch) return undefined;
@@ -438,41 +446,50 @@ export default function MessageViewerModal({
   }, []);
 
   useEffect(() => {
-    if (!initialDate && !initialMessageId) return;
-    const index = initialMessageId
-      ? sortedMessages.findIndex((message, idx) => (message.id || `${message.timestamp_ms}-${idx}`) === initialMessageId)
-      : sortedMessages.findIndex((message) => transcriptDayKey(message.timestamp_ms) === initialDate);
-    if (index < 0) return;
-    const window = transcriptWindow(sortedMessages.length, index, PAGE_SIZE);
+    if ((!initialDate && !initialMessageId) || targetInitialIndex < 0) {
+      setPendingScrollTarget((current) => (current && current.messages !== sortedMessages ? null : current));
+      return;
+    }
+    const window = transcriptWindow(sortedMessages.length, targetInitialIndex, PAGE_SIZE);
+    const targetMsg = sortedMessages[targetInitialIndex];
+    const key = targetMsg?.id || `${targetMsg?.timestamp_ms}-${targetInitialIndex}`;
     setVisibleStart(window.start);
     setVisibleEnd(window.end);
-    setPendingScrollId(sortedMessages[index].id || `${sortedMessages[index].timestamp_ms}-${index}`);
-    if (sortedMessages[index]?.timestamp_ms) {
-      setCurrentViewTimestamp(Number(sortedMessages[index].timestamp_ms));
+    setPendingScrollTarget((current) => (
+      current
+      && current.messages === sortedMessages
+      && current.index === targetInitialIndex
+      && current.key === key
+        ? current
+        : { messages: sortedMessages, index: targetInitialIndex, key }
+    ));
+    if (targetMsg?.timestamp_ms) {
+      setCurrentViewTimestamp(Number(targetMsg.timestamp_ms));
     }
-  }, [initialDate, initialMessageId, sortedMessages]);
+  }, [initialDate, initialMessageId, sortedMessages, targetInitialIndex]);
 
   useEffect(() => {
-    if (!pendingScrollId) return undefined;
-    const target = sortedMessages.findIndex((message, index) => (message.id || `${message.timestamp_ms}-${index}`) === pendingScrollId);
-    if (target < visibleStart || target >= visibleEnd) return undefined;
+    if (!pendingScrollTarget || pendingScrollTarget.messages !== sortedMessages) return undefined;
+    const target = pendingScrollTarget.index;
+    if (target < visibleStart || target >= visibleEnd || target >= sortedMessages.length) return undefined;
     const timer = window.setTimeout(() => {
       const element = document.getElementById(messageDomId(sortedMessages[target], target));
       if (!element) return;
       element.scrollIntoView({ block: 'center', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
       element.focus({ preventScroll: true });
       if (initialMessageId || returnedFromSearch) {
-        setHighlightId(pendingScrollId);
+        const key = pendingScrollTarget.key;
+        setHighlightId(key);
         if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
         highlightTimerRef.current = window.setTimeout(() => {
-          setHighlightId((current) => current === pendingScrollId ? '' : current);
+          setHighlightId((current) => current === key ? '' : current);
           highlightTimerRef.current = null;
         }, 3500);
       }
-      setPendingScrollId('');
+      setPendingScrollTarget(null);
     }, 50);
     return () => window.clearTimeout(timer);
-  }, [pendingScrollId, visibleStart, visibleEnd, sortedMessages, initialMessageId, returnedFromSearch]);
+  }, [pendingScrollTarget, visibleStart, visibleEnd, sortedMessages, initialMessageId, returnedFromSearch]);
 
   const close = () => onClose?.();
 
@@ -486,11 +503,12 @@ export default function MessageViewerModal({
     }
     if (index < 0) return;
     const window = transcriptWindow(sortedMessages.length, index, PAGE_SIZE);
+    const key = message.id || `${message.timestamp_ms}-${index}`;
     setMode('context');
     setReturnedFromSearch(Boolean(hasSearchIntent));
     setVisibleStart(window.start);
     setVisibleEnd(window.end);
-    setPendingScrollId(message.id || `${message.timestamp_ms}-${index}`);
+    setPendingScrollTarget({ messages: sortedMessages, index, key });
     if (message.timestamp_ms) {
       setCurrentViewTimestamp(Number(message.timestamp_ms));
     }

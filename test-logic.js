@@ -605,6 +605,7 @@ test('aborted second message batch keeps first batch visible with exact committe
     assert.equal(summary.failed, 1);
     assert.equal(summary.conversationsImported, 1);
     assert.equal(summary.messagesImported, 2000);
+    assert.deepStrictEqual(summary.touchedConversationIds, ['partial_batch_chat']);
     assert.ok(saved, 'partially imported conversation must be visible in conversations list');
     assert.equal(saved.messageCount, 2000);
     assert.equal(saved.lastTimestamp, messages[1999].timestamp_ms);
@@ -2280,6 +2281,7 @@ test('reimporting duplicate messages upgrades media URI only when target blob ex
   });
   assert.equal(second.messagesImported, 0);
   assert.equal(second.duplicates, 1);
+  assert.deepStrictEqual(second.touchedConversationIds, ['media_upgrade']);
   assert.equal((await getMessages('media_upgrade'))[0].photos[0].uri, upgradedPath);
   assert.equal((await getMedia('media_upgrade', upgradedPath)).size, 4);
 
@@ -2291,6 +2293,7 @@ test('reimporting duplicate messages upgrades media URI only when target blob ex
   });
   assert.equal(third.messagesImported, 0);
   assert.equal(third.duplicates, 1);
+  assert.deepStrictEqual(third.touchedConversationIds, []);
   assert.equal((await getMessages('media_upgrade'))[0].photos[0].uri, upgradedPath);
   assert.equal((await getMedia('media_upgrade', upgradedPath)).size, 4);
   await deleteTestDatabase();
@@ -2377,16 +2380,18 @@ test('duplicate reimport preserves valid sticker_reaction.uri when replacement b
   });
 
   // Replacement blob is missing -> must keep origSticker
-  await importConversations({ conversations: [makeConv(nextSticker)], media: [], errors: [] });
+  const missingSummary = await importConversations({ conversations: [makeConv(nextSticker)], media: [], errors: [] });
+  assert.deepStrictEqual(missingSummary.touchedConversationIds, []);
   assert.equal((await getMessages('sticker_upd'))[0].reactions[0].sticker_reaction.uri, origSticker);
   assert.equal((await getMedia('sticker_upd', origSticker)).size, 4);
 
   // Replacement blob exists -> upgrades to nextSticker
-  await importConversations({
+  const upgradedSummary = await importConversations({
     conversations: [makeConv(nextSticker)],
     media: [{ conversationId: 'sticker_upd', path: nextSticker, blob: new Blob(['newer!']), mimeType: 'image/png' }],
     errors: [],
   });
+  assert.deepStrictEqual(upgradedSummary.touchedConversationIds, ['sticker_upd']);
   assert.equal((await getMessages('sticker_upd'))[0].reactions[0].sticker_reaction.uri, nextSticker);
   assert.equal((await getMedia('sticker_upd', nextSticker)).size, 6);
   await deleteTestDatabase();
@@ -3325,6 +3330,392 @@ test('system message detection anchors full notices without dropping ordinary se
   assert.deepStrictEqual(wasmVocab, jsVocab);
   assert.ok(jsVocab.topWords.some((w) => w.term === 'video'));
   assert.ok(jsVocab.topWords.some((w) => w.term === 'photo'));
+});
+
+test('openImportSession releases per-conversation key caches and tracks committed touchedConversationIds', async () => {
+  const { openImportSession, getMessages, getConversations } = await import('./src/services/db.js');
+  const { runImportStream } = await import('./src/utils/importStreamRunner.js');
+  await deleteTestDatabase();
+
+  const origGetAllKeys = IDBIndex.prototype.getAllKeys;
+  let getAllKeysCalls = 0;
+  IDBIndex.prototype.getAllKeys = function (...args) {
+    getAllKeysCalls += 1;
+    return origGetAllKeys.apply(this, args);
+  };
+
+  try {
+    const base = Date.parse('2025-05-01T10:00:00Z');
+    const convA = {
+      id: 'd_conv_a',
+      title: 'A',
+      participants: [{ name: 'Lan' }, { name: 'Nam' }],
+      messages: [
+        { sender_name: 'Lan', content: 'a1', timestamp_ms: base },
+        { sender_name: 'Nam', content: 'a2', timestamp_ms: base + 60_000 },
+      ],
+    };
+    const convB = {
+      id: 'd_conv_b',
+      title: 'B',
+      participants: [{ name: 'Lan' }],
+      messages: [
+        { sender_name: 'Lan', content: 'b1', timestamp_ms: base + 120_000 },
+      ],
+    };
+
+    const s1 = await openImportSession();
+    try {
+      assert.equal(typeof s1.releaseConversation, 'function', 'session must expose releaseConversation');
+      await s1.addMessages(convA);
+      await s1.saveConversation(convA);
+      assert.equal(getAllKeysCalls, 1, 'initial load for A');
+
+      // Repeating A in the same session after saveConversation must reload keys from DB (cache released)
+      await s1.addMessages({
+        ...convA,
+        messages: [
+          ...convA.messages,
+          { sender_name: 'Lan', content: 'a3', timestamp_ms: base + 180_000 },
+        ],
+      });
+      assert.equal(getAllKeysCalls, 2, 'repeated A after save must reload keys instead of holding old cache');
+      await s1.saveConversation(convA);
+
+      assert.deepStrictEqual(s1.summary.touchedConversationIds, ['d_conv_a']);
+      assert.equal((await getMessages('d_conv_a')).length, 3);
+      assert.equal(s1.summary.messagesImported, 3);
+      assert.equal(s1.summary.duplicates, 2);
+    } finally {
+      s1.close();
+    }
+
+    // Duplicate-only reimport with unchanged reactions must NOT mark A touched
+    const sDup = await openImportSession();
+    try {
+      await sDup.addMessages(convA);
+      await sDup.saveConversation(convA);
+      assert.deepStrictEqual(sDup.summary.touchedConversationIds, [], 'duplicate-only reimport must not touch A');
+    } finally {
+      sDup.close();
+    }
+
+    // Importing B must only mark B touched
+    const sB = await openImportSession();
+    try {
+      await sB.addMessages(convB);
+      await sB.saveConversation(convB);
+      assert.deepStrictEqual(sB.summary.touchedConversationIds, ['d_conv_b']);
+    } finally {
+      sB.close();
+    }
+
+    // Reaction update on existing message in A must mark A touched
+    const sReact = await openImportSession();
+    try {
+      await sReact.addMessages({
+        ...convA,
+        messages: [{ ...convA.messages[0], reactions: [{ reaction: '❤️', actor: 'Nam', timestamp: 1700000000 }] }],
+      });
+      await sReact.saveConversation(convA);
+      assert.deepStrictEqual(sReact.summary.touchedConversationIds, ['d_conv_a']);
+    } finally {
+      sReact.close();
+    }
+
+    // runImportStream must release conversation caches on addMessages failure, addMedia failure, and conversation-done
+    const released = [];
+    const fakeSession = {
+      summary: { conversationsImported: 0, conversationsUpdated: 0, messagesImported: 0, mediaImported: 0, duplicates: 0, failed: 0, errors: [], touchedConversationIds: [] },
+      addMessages: async (c) => { if (c.id === 'fail_msg') throw new Error('boom msg'); },
+      addMedia: async (cid) => { if (cid === 'fail_media') throw new Error('boom media'); },
+      saveConversation: async () => {},
+      releaseConversation: (cid) => released.push(cid),
+      recordFailure: () => { fakeSession.summary.failed += 1; },
+      close: () => {},
+    };
+    async function* fakeEvents() {
+      yield { type: 'conversation', conversation: { id: 'fail_msg', title: 'F1' }, totalConversations: 3 };
+      yield { type: 'conversation-done', conversation: { id: 'fail_msg', title: 'F1' } };
+      yield { type: 'conversation', conversation: { id: 'fail_media', title: 'F2' }, totalConversations: 3 };
+      yield { type: 'media', conversationId: 'fail_media', media: [{}] };
+      yield { type: 'conversation-done', conversation: { id: 'fail_media', title: 'F2' } };
+      yield { type: 'conversation', conversation: { id: 'ok_conv', title: 'OK' }, totalConversations: 3 };
+      yield { type: 'conversation-done', conversation: { id: 'ok_conv', title: 'OK' } };
+    }
+    await runImportStream(new File([''], 'x.zip'), {
+      openSession: async () => fakeSession,
+      parseStream: () => fakeEvents(),
+    });
+    assert.ok(released.includes('fail_msg'), 'must release failed addMessages conv');
+    assert.ok(released.includes('fail_media'), 'must release failed addMedia conv');
+    assert.ok(released.includes('ok_conv'), 'must release finished conv');
+
+    const storedConvs = await getConversations();
+    assert.equal(storedConvs.find((c) => c.id === 'd_conv_a')?.messageCount, 3);
+  } finally {
+    IDBIndex.prototype.getAllKeys = origGetAllKeys;
+    await deleteTestDatabase();
+  }
+});
+
+test('releaseSearchSession only frees matching messages reference', async () => {
+  const { ensureSearchSession, releaseSearchSession, resetAnalyzerWorker } = await import('./src/services/analyzerClient.js');
+  const prevWorker = globalThis.Worker;
+  const posted = [];
+  globalThis.Worker = class FakeWorker {
+    constructor() { this.listeners = new Map(); }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    postMessage(msg) {
+      posted.push(msg);
+      if (msg.type === 'SEARCH_INIT') {
+        const fns = this.listeners.get('message') || [];
+        queueMicrotask(() => {
+          for (const fn of fns) fn({ data: { id: msg.id, type: 'SUCCESS', result: { sessionId: msg.payload.sessionId, size: 1 } } });
+        });
+      }
+    }
+    terminate() {}
+  };
+  try {
+    const msgsA = [{ sender_name: 'A', content: 'hello', timestamp_ms: 1 }];
+    const msgsB = [{ sender_name: 'B', content: 'world', timestamp_ms: 2 }];
+    const sessA = await ensureSearchSession(msgsA);
+    assert.ok(sessA.sessionId > 0);
+    // Mismatched reference must NOT free A
+    releaseSearchSession(msgsB);
+    assert.equal(posted.filter((m) => m.type === 'SEARCH_FREE').length, 0);
+    // Matching reference MUST free A
+    releaseSearchSession(msgsA);
+    assert.equal(posted.filter((m) => m.type === 'SEARCH_FREE').length, 1);
+    assert.equal(posted.find((m) => m.type === 'SEARCH_FREE').payload.sessionId, sessA.sessionId);
+  } finally {
+    resetAnalyzerWorker();
+    globalThis.Worker = prevWorker;
+  }
+});
+
+test('findFirstMessageIndexForDay matches linear lookup across boundaries, missing days, and non-finite inputs', async () => {
+  const { findFirstMessageIndexForDay, transcriptDayKey } = await import('./src/utils/transcriptSearch.js');
+  assert.equal(findFirstMessageIndexForDay([], '2025-01-01'), -1);
+
+  const day1Start = new Date(2025, 4, 1, 0, 0, 0, 0).getTime();
+  const day1Late = new Date(2025, 4, 1, 23, 59, 0, 0).getTime();
+  const day2Start = new Date(2025, 4, 2, 0, 0, 0, 0).getTime();
+  const day4Mid = new Date(2025, 4, 4, 12, 0, 0, 0).getTime();
+  const msgs = [
+    { id: '1', timestamp_ms: day1Start },
+    { id: '2', timestamp_ms: day1Start },
+    { id: '3', timestamp_ms: day1Late },
+    { id: '4', timestamp_ms: day2Start },
+    { id: '5', timestamp_ms: day4Mid },
+    { id: '6', timestamp_ms: day4Mid + 1000 },
+  ];
+
+  for (const key of ['2025-05-01', '2025-05-02', '2025-05-03', '2025-05-04', '2025-04-30', '2025-05-05', 'bad-key']) {
+    assert.equal(
+      findFirstMessageIndexForDay(msgs, key),
+      msgs.findIndex((m) => transcriptDayKey(m.timestamp_ms) === key),
+      `dayKey=${key}`,
+    );
+  }
+
+  // Non-finite boundary still matches linear fallback
+  const withNaN = [{ id: 'n', timestamp_ms: Number.NaN }, ...msgs];
+  assert.equal(findFirstMessageIndexForDay(withNaN, '2025-05-04'), 5);
+
+  // Interior non-finite midpoint must still find later valid day
+  const interiorNaN = [
+    { id: '1', timestamp_ms: day1Start },
+    { id: 'n', timestamp_ms: Number.NaN },
+    { id: '2', timestamp_ms: day2Start },
+  ];
+  assert.equal(findFirstMessageIndexForDay(interiorNaN, '2025-05-02'), 2);
+
+  // Local DST transition days (spring-forward / fall-back in DST zones, normal days elsewhere)
+  for (const [y, m, d] of [[2025, 2, 9], [2025, 10, 2]]) {
+    const start = new Date(y, m, d, 0, 0, 0, 0).getTime();
+    const after = new Date(y, m, d, 4, 0, 0, 0).getTime();
+    const next = new Date(y, m, d + 1, 0, 1, 0, 0).getTime();
+    const prev = new Date(y, m, d - 1, 23, 59, 0, 0).getTime();
+    const dstMsgs = [
+      { id: 'p', timestamp_ms: prev },
+      { id: 's1', timestamp_ms: start },
+      { id: 's2', timestamp_ms: start },
+      { id: 'a', timestamp_ms: after },
+      { id: 'n', timestamp_ms: next },
+    ];
+    const dayKey = transcriptDayKey(start);
+    assert.equal(findFirstMessageIndexForDay(dstMsgs, dayKey), 1, `DST day ${dayKey}`);
+    assert.equal(findFirstMessageIndexForDay([dstMsgs[0], dstMsgs[4]], dayKey), -1, `missing DST day ${dayKey}`);
+    assert.equal(findFirstMessageIndexForDay([dstMsgs[0], dstMsgs[4]], transcriptDayKey(prev)), 0);
+  }
+});
+
+test('importMetaZip clears touchedConversationIds on worker error fallback but preserves lists otherwise', async () => {
+  await deleteTestDatabase();
+  const { importMetaZip } = await import('./src/utils/importFlow.js');
+  const prevWindow = globalThis.window;
+  const prevWorker = globalThis.Worker;
+  let workerMode = 'success';
+  let workerPosts = 0;
+
+  globalThis.window = {};
+  globalThis.Worker = class FakeZipWorker {
+    constructor() { this.listeners = new Map(); }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    postMessage(msg) {
+      workerPosts += 1;
+      queueMicrotask(() => {
+        if (workerMode === 'error') {
+          for (const fn of this.listeners.get('error') || []) fn({ message: 'worker crashed mid-import' });
+        } else if (workerMode === 'reject') {
+          for (const fn of this.listeners.get('message') || []) {
+            fn({ data: { id: msg.id, type: 'ERROR', error: 'bad zip structure' } });
+          }
+        } else {
+          for (const fn of this.listeners.get('message') || []) {
+            fn({ data: { id: msg.id, type: 'SUCCESS', summary: { conversationsImported: 1, messagesImported: 2, duplicates: 0, failed: 0, errors: [], touchedConversationIds: ['conv_worker'] } } });
+          }
+        }
+      });
+    }
+    terminate() {}
+  };
+
+  try {
+    const buffer = await makeArchive(async (zip) => {
+      zip.file('messages/inbox/fallback_chat/message_1.json', JSON.stringify({
+        title: 'Fallback Chat',
+        participants: [{ name: 'A' }, { name: 'B' }],
+        messages: [message(8, 8, 'A', 'One', 0, 0), message(8, 8, 'B', 'Two', 1, 0)],
+      }));
+    });
+    const file = new File([buffer], 'archive.zip', { type: 'application/zip' });
+
+    const okSummary = await importMetaZip(file);
+    assert.deepStrictEqual(okSummary.touchedConversationIds, ['conv_worker']);
+
+    const directSummary = await importMetaZip(file, { useWorker: false });
+    assert.deepStrictEqual(directSummary.touchedConversationIds, ['fallback_chat']);
+
+    workerPosts = 0;
+    workerMode = 'error';
+    const recovered = await importMetaZip(file);
+    assert.equal(workerPosts, 1, 'worker must start before firing error fallback');
+    assert.equal(recovered.duplicates, 2, 'fallback summary counters must be preserved');
+    assert.equal(recovered.touchedConversationIds, null, 'worker crash fallback must conservatively mark touchedConversationIds as null');
+
+    workerMode = 'reject';
+    await assert.rejects(() => importMetaZip(file), /bad zip structure/);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.Worker = prevWorker;
+    await deleteTestDatabase();
+  }
+});
+
+test('importConversations handles null entry safely and tracks media-only, URI-only, and unchanged reaction touches', async () => {
+  const { importConversations, getMessages } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  try {
+    const base = Date.parse('2025-05-02T08:00:00Z');
+    // Null entry followed by valid conversation must record 1 failure and still import valid conversation
+    const nullBatch = await importConversations({
+      conversations: [
+        null,
+        {
+          id: 'valid_after_null',
+          title: 'After Null',
+          participants: [{ name: 'Lan' }],
+          messages: [{ sender_name: 'Lan', content: 'ok', timestamp_ms: base }],
+        },
+      ],
+      media: [],
+      errors: [],
+    });
+    assert.equal(nullBatch.failed, 1);
+    assert.equal(nullBatch.messagesImported, 1);
+    assert.deepStrictEqual(nullBatch.touchedConversationIds, ['valid_after_null']);
+
+    // First reaction addition touches conversation; repeating the exact same reaction does NOT
+    const sameReaction = await importConversations({
+      conversations: [{
+        id: 'valid_after_null',
+        title: 'After Null',
+        participants: [{ name: 'Lan' }],
+        messages: [{ sender_name: 'Lan', content: 'ok', timestamp_ms: base, reactions: [{ reaction: '❤️', actor: 'Nam' }] }],
+      }],
+      media: [],
+      errors: [],
+    });
+    assert.deepStrictEqual(sameReaction.touchedConversationIds, ['valid_after_null']);
+    const sameReactionAgain = await importConversations({
+      conversations: [{
+        id: 'valid_after_null',
+        title: 'After Null',
+        participants: [{ name: 'Lan' }],
+        messages: [{ sender_name: 'Lan', content: 'ok', timestamp_ms: base, reactions: [{ reaction: '❤️', actor: 'Nam' }] }],
+      }],
+      media: [],
+      errors: [],
+    });
+    assert.deepStrictEqual(sameReactionAgain.touchedConversationIds, [], 'unchanged reactions must not touch conversation');
+
+    // Media-only insert marks conversation touched; re-inserting duplicate media does not
+    const mediaPath = 'messages/inbox/valid_after_null/photos/pic.jpg';
+    const mediaFirst = await importConversations({
+      conversations: [{ id: 'valid_after_null', title: 'After Null', participants: [{ name: 'Lan' }], messages: [] }],
+      media: [{ conversationId: 'valid_after_null', path: mediaPath, blob: new Blob(['img']), mimeType: 'image/jpeg' }],
+      errors: [],
+    });
+    assert.equal(mediaFirst.mediaImported, 1);
+    assert.deepStrictEqual(mediaFirst.touchedConversationIds, ['valid_after_null']);
+    const mediaDup = await importConversations({
+      conversations: [{ id: 'valid_after_null', title: 'After Null', participants: [{ name: 'Lan' }], messages: [] }],
+      media: [{ conversationId: 'valid_after_null', path: mediaPath, blob: new Blob(['img']), mimeType: 'image/jpeg' }],
+      errors: [],
+    });
+    assert.equal(mediaDup.mediaImported, 0);
+    assert.deepStrictEqual(mediaDup.touchedConversationIds, []);
+
+    // URI-only reconciliation to a previously stored Blob (no new media insert) must mark touched
+    const uriConvId = 'uri_only_reconcile';
+    const canonicalUri = `messages/inbox/${uriConvId}/photos/existing.jpg`;
+    await importConversations({
+      conversations: [{
+        id: uriConvId,
+        title: 'URI Only',
+        participants: [{ name: 'Lan' }],
+        messages: [{ sender_name: 'Lan', timestamp_ms: base, photos: [{ uri: 'photos/existing.jpg' }] }],
+      }],
+      media: [{ conversationId: uriConvId, path: canonicalUri, blob: new Blob(['stored']), mimeType: 'image/jpeg' }],
+      errors: [],
+    });
+    const reconciled = await importConversations({
+      conversations: [{
+        id: uriConvId,
+        title: 'URI Only',
+        participants: [{ name: 'Lan' }],
+        messages: [{ sender_name: 'Lan', timestamp_ms: base, photos: [{ uri: canonicalUri }] }],
+      }],
+      media: [],
+      errors: [],
+    });
+    assert.equal(reconciled.messagesImported, 0);
+    assert.equal(reconciled.mediaImported, 0);
+    assert.deepStrictEqual(reconciled.touchedConversationIds, [uriConvId], 'URI-only upgrade to existing blob must touch conversation');
+    assert.equal((await getMessages(uriConvId))[0].photos[0].uri, canonicalUri);
+  } finally {
+    await deleteTestDatabase();
+  }
 });
 
 

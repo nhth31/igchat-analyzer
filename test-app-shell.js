@@ -1676,3 +1676,506 @@ test('App tracks selected message reads by conversation/version, ignores stale r
   p = render();
   assert.doesNotMatch(renderShell(p), /data-viewer-count/, 'Undefined viewerRequest.conversationId must not match unselected conversation');
 });
+
+async function loadWithHookHarness(relativePath, mocks = {}, loader = 'jsx') {
+  const source = await readFile(new URL(relativePath, import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader, format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const realReact = nodeRequire('react');
+
+  const states = [];
+  const refs = [];
+  const memos = [];
+  const callbacks = [];
+  const effects = [];
+  const cleanups = [];
+  let sIdx = 0; let rIdx = 0; let mIdx = 0; let cbIdx = 0; let eIdx = 0;
+  const depsEqual = (a, b) => a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+  let stateUpdateCount = 0;
+  const mockReact = {
+    ...realReact,
+    useState: (init) => {
+      const i = sIdx++;
+      if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+      return [states[i], (v) => { stateUpdateCount += 1; states[i] = typeof v === 'function' ? v(states[i]) : v; }];
+    },
+    useRef: (init) => {
+      const i = rIdx++;
+      if (!(i in refs)) refs[i] = { current: init };
+      return refs[i];
+    },
+    useMemo: (fn, deps) => {
+      const i = mIdx++;
+      if (!memos[i] || !depsEqual(memos[i].deps, deps)) memos[i] = { value: fn(), deps };
+      return memos[i].value;
+    },
+    useCallback: (fn, deps) => {
+      const i = cbIdx++;
+      if (!callbacks[i] || !depsEqual(callbacks[i].deps, deps)) callbacks[i] = { value: fn, deps };
+      return callbacks[i].value;
+    },
+    useEffect: (fn, deps) => {
+      const i = eIdx++;
+      if (!effects[i] || !depsEqual(effects[i].deps, deps)) effects[i] = { fn, deps, dirty: true };
+    },
+  };
+
+  new Function('require', 'module', 'exports', code)((id) => {
+    if (id === 'react') return mockReact;
+    return Object.prototype.hasOwnProperty.call(mocks, id) ? mocks[id] : nodeRequire(id);
+  }, loaded, loaded.exports);
+
+  const Component = loaded.exports.default;
+  const render = (props = {}) => {
+    sIdx = 0; rIdx = 0; mIdx = 0; cbIdx = 0; eIdx = 0;
+    const tree = Component(props);
+    for (let i = 0; i < effects.length; i += 1) {
+      if (effects[i]?.dirty) {
+        effects[i].dirty = false;
+        cleanups[i]?.();
+        cleanups[i] = effects[i].fn();
+      }
+    }
+    return tree;
+  };
+  const unmount = () => {
+    for (let i = 0; i < cleanups.length; i += 1) {
+      cleanups[i]?.();
+      cleanups[i] = undefined;
+    }
+  };
+  return { render, unmount, getStateUpdateCount: () => stateUpdateCount };
+}
+
+function findElements(node, predicate, out = []) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    for (const child of node) findElements(child, predicate, out);
+    return out;
+  }
+  if (predicate(node)) out.push(node);
+  if (node.props?.children) findElements(node.props.children, predicate, out);
+  return out;
+}
+
+function findById(node, id) {
+  return findElements(node, (el) => el.props?.id === id)[0] || null;
+}
+
+test('App skips rereading selected conversation A when import only touches B and keeps participants reference', async () => {
+  const i18nHookMod = await import('./src/hooks/useI18n.js');
+  const flush = () => new Promise((r) => setImmediate(r));
+
+  let convList = [
+    { id: 'A', title: 'Conv A', participants: [{ name: 'Lan' }, { name: 'Nam' }], messageCount: 2, lastTimestamp: 2 },
+  ];
+  const readCounts = { A: 0, B: 0 };
+  const released = [];
+  let deferredGetConvs = null;
+  let nextImportSummary = { conversationsImported: 1, conversationsUpdated: 0, messagesImported: 1, duplicates: 0, failed: 0, errors: [], touchedConversationIds: ['B'] };
+
+  const harness = await loadWithHookHarness('./src/App.jsx', {
+    './components/Navbar.jsx': () => null,
+    './components/Sidebar.jsx': () => null,
+    './components/UploadZone.jsx': () => null,
+    './components/MobileBottomNav.jsx': () => null,
+    './components/cards/OverviewStats.jsx': () => null,
+    './components/cards/HabitTimeCard.jsx': () => null,
+    './components/cards/TopWordsCard.jsx': () => null,
+    './components/cards/MemoriesCalendarView.jsx': () => null,
+    './components/cards/TimelineCard.jsx': () => null,
+    './components/MessageViewerModal.jsx': () => null,
+    './components/SettingsModal.jsx': () => null,
+    './components/ErrorBoundary.jsx': ({ children }) => children,
+    './hooks/useAnalyzerWorker.js': {
+      __esModule: true,
+      useAnalyzerWorker: (messages) => ({ stats: { totalMessages: messages.length, messageRatio: {}, timelineDaily: [], hourlyDistribution: {} }, vocabulary: { topWords: [], topEmojis: [] }, isLoading: false }),
+    },
+    './hooks/useI18n.js': i18nHookMod,
+    './utils/i18n.js': await import('./src/utils/i18n.js'),
+    './utils/settings.js': { __esModule: true, applyLanguage: () => 'vi', applyMediaSizeSettings: () => {}, applyTheme: (t) => t, loadAppSettings: () => ({ language: 'vi', allowExternalMediaPreview: false, mediaSizes: {}, analysis: {} }), readCurrentTheme: () => 'dark', saveAppSettings: (n) => n },
+    './services/analyzerClient.js': {
+      __esModule: true,
+      releaseSearchSession: (ref) => released.push(ref),
+    },
+    './services/db.js': {
+      __esModule: true,
+      getConversations: async () => (deferredGetConvs ? deferredGetConvs() : convList.map((c) => ({ ...c, participants: c.participants.map((p) => ({ ...p })) }))),
+      getMessages: async (id) => {
+        readCounts[id] = (readCounts[id] || 0) + 1;
+        return [{ sender_name: 'Lan', content: `${id}-${readCounts[id]}`, timestamp_ms: readCounts[id] }];
+      },
+      deleteConversation: async () => ({ messages: 0, media: 0 }),
+      clearAllData: async () => {},
+      getStorageInfo: async () => null,
+      requestPersistentStorage: async () => false,
+      importConversations: async () => nextImportSummary,
+    },
+    './utils/importFlow.js': { __esModule: true, importMetaZip: async () => nextImportSummary },
+    './utils/sampleDataset.js': { __esModule: true, createSampleDataset: () => ({}) },
+    'lucide-react': { __esModule: true },
+  });
+  const render = () => harness.render().props.children.props;
+
+  let p = render();
+  await flush();
+  p = render();
+  await flush();
+  p = render();
+  assert.equal(readCounts.A, 1, 'initial read of A');
+  const initialParticipantsRef = p.selectedConversation.participants;
+  const initialMessagesA = p.selectedMessages;
+
+  // Import unrelated B -> A must NOT be re-read and participants ref must stay stable
+  convList = [
+    ...convList,
+    { id: 'B', title: 'Conv B', participants: [{ name: 'An' }], messageCount: 1, lastTimestamp: 3 },
+  ];
+  nextImportSummary = { conversationsImported: 1, conversationsUpdated: 0, messagesImported: 1, duplicates: 0, failed: 0, errors: [], touchedConversationIds: ['B'] };
+  await p.handleImport({ name: 'b.zip' });
+  await flush();
+  p = render();
+  assert.equal(readCounts.A, 1, 'importing B must NOT re-read selected A');
+  assert.strictEqual(p.selectedConversation.participants, initialParticipantsRef, 'participants reference must stay stable when unchanged');
+  assert.strictEqual(p.selectedMessages, initialMessagesA);
+
+  // Duplicate-only reimport of A -> A must NOT be re-read
+  nextImportSummary = { conversationsImported: 0, conversationsUpdated: 1, messagesImported: 0, duplicates: 2, failed: 0, errors: [], touchedConversationIds: [] };
+  await p.handleImport({ name: 'a-dup.zip' });
+  await flush();
+  p = render();
+  assert.equal(readCounts.A, 1, 'duplicate-only import must NOT re-read A');
+
+  // Reimport that actually modifies A -> A MUST be re-read and old msgsA search session released
+  nextImportSummary = { conversationsImported: 0, conversationsUpdated: 1, messagesImported: 1, duplicates: 0, failed: 0, errors: [], touchedConversationIds: ['A'] };
+  await p.handleImport({ name: 'a-new.zip' });
+  await flush();
+  p = render();
+  await flush();
+  p = render();
+  assert.equal(readCounts.A, 2, 'touching A MUST re-read A');
+  assert.ok(released.includes(initialMessagesA), 'replacing messages A must release search session for old msgsA');
+
+  // Unknown touchedConversationIds (e.g. worker fallback after crash) -> MUST conservatively re-read A
+  nextImportSummary = { conversationsImported: 0, conversationsUpdated: 1, messagesImported: 0, duplicates: 2, failed: 0, errors: [], touchedConversationIds: null };
+  await p.handleImport({ name: 'a-recovered.zip' });
+  await flush();
+  p = render();
+  await flush();
+  p = render();
+  assert.equal(readCounts.A, 3, 'null touchedConversationIds must conservatively re-read A');
+
+  // Selecting B right before reloadConversations resolves must NOT revert back to A
+  let resolveConvs;
+  nextImportSummary = { conversationsImported: 0, conversationsUpdated: 1, messagesImported: 1, duplicates: 0, failed: 0, errors: [], touchedConversationIds: ['A'] };
+  deferredGetConvs = () => new Promise((resolve) => { resolveConvs = resolve; });
+  const importPromise = p.handleImport({ name: 'a-race.zip' });
+  await flush();
+  p.setSelectedId('B');
+  resolveConvs(convList.map((c) => ({ ...c, participants: c.participants.map((part) => ({ ...part })) })));
+  await importPromise;
+  await flush();
+  p = render();
+  await flush();
+  p = render();
+  assert.equal(p.selectedId, 'B', 'clicking B while import reload is in flight must not revert to A');
+  assert.equal(readCounts.A, 3, 'switching to B before reload resolves must not bump A read');
+  assert.equal(readCounts.B, 1, 'selected B must load once');
+  harness.unmount();
+});
+
+test('SettingsModal coalesces rapid analysis slider drags into a single commit on settle', async () => {
+  const settingsMod = await import('./src/utils/settings.js');
+  const timers = new Map();
+  let nextTimerId = 1;
+  const prevSetTimeout = globalThis.setTimeout;
+  const prevClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = (fn, ms) => {
+    const id = nextTimerId++;
+    timers.set(id, { fn, ms });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => timers.delete(id);
+
+  try {
+    const harness = await loadWithHookHarness('./src/components/SettingsModal.jsx', {
+      'lucide-react': new Proxy({ __esModule: true }, { get: (t, p) => (p in t ? t[p] : () => null) }),
+      '../hooks/useI18n.js': { __esModule: true, useI18n: () => ({ lang: 'vi', locale: 'vi-VN', t: (k, v) => v ? `${k}:${JSON.stringify(v)}` : k }) },
+      '../hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
+      '../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false },
+      '../hooks/useSwipeDismiss.js': { __esModule: true, useSwipeDismiss: () => ({ handlers: {}, dragStyle: {} }) },
+      '../utils/settings.js': settingsMod,
+    });
+
+    let settingsState = {
+      language: 'vi',
+      analysis: { initiatorResetHour: 3, maxResponseHours: 8, excludeReactions: true, customStopwords: ['keepme'] },
+    };
+    const commits = [];
+    const onUpdateSettings = (patch) => {
+      commits.push(patch);
+      settingsState = {
+        ...settingsState,
+        ...patch,
+        analysis: patch?.analysis ? { ...settingsState.analysis, ...patch.analysis } : settingsState.analysis,
+      };
+    };
+    const render = () => harness.render({ settings: settingsState, initialTab: 'analysis', onUpdateSettings });
+
+    let tree = render();
+    for (let v = 9; v <= 16; v += 1) {
+      findById(tree, 'setting-analysis-max-response').props.onChange({ target: { value: String(v) } });
+      tree = render();
+    }
+    assert.equal(findById(tree, 'setting-analysis-max-response').props.value, 16, 'visible slider draft updates immediately');
+    assert.equal(commits.length, 0, '8 rapid slider drags must NOT commit immediately on every tick');
+
+    // Timeout settle commits once and preserves sibling analysis settings
+    for (const [, entry] of [...timers]) entry.fn();
+    assert.equal(commits.length, 1, 'rapid slider drags must coalesce into exactly 1 commit after settle');
+    assert.equal(commits[0].analysis.maxResponseHours, 16);
+    assert.deepStrictEqual(settingsState.analysis.customStopwords, ['keepme']);
+
+    // Pointer/mouse release + blur commits exactly once (no double commit)
+    tree = render();
+    let maxSlider = findById(tree, 'setting-analysis-max-response');
+    maxSlider.props.onChange({ target: { value: '20' } });
+    tree = render();
+    maxSlider = findById(tree, 'setting-analysis-max-response');
+    maxSlider.props.onPointerUp();
+    maxSlider.props.onMouseUp();
+    maxSlider.props.onBlur();
+    assert.equal(commits.length, 2, 'pointerUp+mouseUp+blur must not double-commit');
+    assert.equal(settingsState.analysis.maxResponseHours, 20);
+
+    // Key release commits once
+    tree = render();
+    let resetSlider = findById(tree, 'setting-analysis-reset-hour');
+    resetSlider.props.onChange({ target: { value: '6' } });
+    tree = render();
+    resetSlider = findById(tree, 'setting-analysis-reset-hour');
+    resetSlider.props.onKeyUp();
+    assert.equal(commits.length, 3);
+    assert.equal(settingsState.analysis.initiatorResetHour, 6);
+
+    // Toggling a sibling analysis control while a slider drag is pending merges both in one commit
+    tree = render();
+    findById(tree, 'setting-analysis-max-response').props.onChange({ target: { value: '22' } });
+    tree = render();
+    assert.equal(timers.size, 1);
+    const excludeSwitch = findElements(tree, (el) => el.props?.role === 'switch' && el.props?.['aria-labelledby'] === 'setting-exclude-reactions-label')[0];
+    excludeSwitch.props.onClick();
+    assert.equal(timers.size, 0, 'sibling analysis control must cancel pending slider timer');
+    assert.equal(commits.length, 4, 'sibling toggle with pending slider must send a single merged commit');
+    assert.equal(commits[3].analysis.maxResponseHours, 22);
+    assert.equal(commits[3].analysis.excludeReactions, false);
+
+    // Reset while a change is pending cancels deferred timer and resets cleanly
+    tree = render();
+    maxSlider = findById(tree, 'setting-analysis-max-response');
+    maxSlider.props.onChange({ target: { value: '24' } });
+    tree = render();
+    assert.equal(timers.size, 1);
+    const resetBtn = findElements(tree, (el) => el.props?.className === 'settings-reset-button')[0];
+    resetBtn.props.onClick();
+    assert.equal(timers.size, 0, 'reset must cancel pending slider timer');
+    assert.equal(commits.length, 5);
+    assert.deepStrictEqual(settingsState.analysis, settingsMod.DEFAULT_ANALYSIS_SETTINGS);
+
+    // Unmount flushes pending slider value
+    tree = render();
+    findById(tree, 'setting-analysis-max-response').props.onChange({ target: { value: '12' } });
+    tree = render();
+    assert.equal(commits.length, 5);
+    harness.unmount();
+    assert.equal(commits.length, 6, 'unmount must flush pending slider draft');
+    assert.equal(settingsState.analysis.maxResponseHours, 12);
+  } finally {
+    globalThis.setTimeout = prevSetTimeout;
+    globalThis.clearTimeout = prevClearTimeout;
+  }
+});
+
+test('DayMediaModal coalesces 240-media batch snapshots, stabilizes lightbox URL, cancels stale reads, and deduplicates paths', async () => {
+  const prevCreate = URL.createObjectURL;
+  const prevRevoke = URL.revokeObjectURL;
+  const prevDoc = globalThis.document;
+  let nextUrlId = 1;
+  const created = [];
+  const revoked = [];
+  URL.createObjectURL = (blob) => {
+    const url = `blob:test-${nextUrlId++}`;
+    created.push({ url, blob });
+    return url;
+  };
+  URL.revokeObjectURL = (url) => revoked.push(url);
+  globalThis.document = { addEventListener() {}, removeEventListener() {} };
+
+  const flush = () => new Promise((r) => setImmediate(r));
+  let pendingReads = [];
+  const readSizes = [];
+  const getMediaMany = (_convId, batch) => new Promise((resolve) => {
+    readSizes.push(batch.length);
+    pendingReads.push({ batch, resolve });
+  });
+
+  try {
+    const harness = await loadWithHookHarness('./src/components/DayMediaModal.jsx', {
+      'lucide-react': new Proxy({ __esModule: true }, { get: (t, p) => (p in t ? t[p] : () => null) }),
+      '../services/db.js': { __esModule: true, getMediaMany },
+      '../hooks/useI18n.js': { __esModule: true, useI18n: () => ({ locale: 'vi-VN', t: (k, v) => v ? `${k}:${JSON.stringify(v)}` : k }) },
+      '../hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
+      '../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false },
+      '../hooks/useSwipeDismiss.js': { __esModule: true, useSwipeDismiss: () => ({ handlers: {}, dragStyle: {} }) },
+      '../utils/transcriptSearch.js': { __esModule: true, formatTranscriptDate: () => '01/05/2025', formatTranscriptTime: () => '10:00' },
+    });
+
+    const items240 = Array.from({ length: 240 }, (_, i) => ({
+      id: `m-${i}`,
+      path: `messages/inbox/c1/photos/${i}.jpg`,
+      name: `${i}.jpg`,
+      kind: 'image',
+      senderName: 'Lan',
+      timestamp: 1700000000000 + i * 1000,
+    }));
+    const day = { dayKey: '2025-05-01', dateLabel: '01/05', mediaList: items240 };
+    const conv = { id: 'c1' };
+
+    const getDayItemElements = (tree) => findElements(tree, (el) => typeof el.type === 'function' && el.type.name === 'DayMediaItem');
+    const getLightboxImg = (tree) => findElements(tree, (el) => el.type === 'img' && el.props?.src?.startsWith('blob:test-'))[0] || null;
+    const countLoadedBlobs = (tree) => getDayItemElements(tree).filter((el) => Boolean(el.props.blob)).length;
+
+    let tree = harness.render({ day, conversation: conv, onClose() {} });
+    const snapshotSizes = [];
+    let lastCount = 0;
+    let firstLightboxUrl = '';
+
+    for (let b = 0; b < 20; b += 1) {
+      assert.equal(pendingReads.length, 1, `batch ${b + 1} should issue one sequential read`);
+      const req = pendingReads.shift();
+      assert.ok(req.batch.length <= 12, 'read batch must stay <= 12');
+      const map = new Map(req.batch.map((p) => [p, new Blob([p])]));
+      req.resolve(map);
+      await flush();
+      tree = harness.render({ day, conversation: conv, onClose() {} });
+      const count = countLoadedBlobs(tree);
+      if (count !== lastCount) {
+        snapshotSizes.push(count);
+        lastCount = count;
+      }
+      if (b === 0) {
+        assert.equal(count, 12, 'first batch publishes immediately');
+        // Open lightbox on first item while remaining 19 batches are still loading
+        getDayItemElements(tree)[0].props.onOpenLightbox('m-0');
+        // Flush lightboxItemId -> useEffect creates blob URL -> re-render with lightboxBlobUrl
+        tree = harness.render({ day, conversation: conv, onClose() {} });
+        tree = harness.render({ day, conversation: conv, onClose() {} });
+        firstLightboxUrl = getLightboxImg(tree)?.props.src || '';
+        assert.ok(firstLightboxUrl, 'lightbox opens on early image');
+      } else {
+        assert.equal(getLightboxImg(tree)?.props.src, firstLightboxUrl, `lightbox URL must remain stable during batch ${b + 1}`);
+        assert.equal(revoked.length, 0, 'opening early image must not be revoked as later batches arrive');
+      }
+    }
+
+    assert.equal(readSizes.length, 20, '240 unique images read in 20 batches of 12');
+    assert.deepStrictEqual(snapshotSizes, [12, 36, 84, 180, 240], 'coalesced snapshot schedule');
+    assert.equal(snapshotSizes.reduce((a, b) => a + b, 0), 552);
+    assert.equal(created.length, 1, 'only 1 lightbox URL created while same Blob stayed selected');
+
+    // Navigate to next image -> revokes first URL, creates new URL
+    const nextBtn = findElements(tree, (el) => el.props?.className === 'image-lightbox-nav is-next')[0];
+    nextBtn.props.onClick();
+    tree = harness.render({ day, conversation: conv, onClose() {} });
+    tree = harness.render({ day, conversation: conv, onClose() {} });
+    assert.deepStrictEqual(revoked, [firstLightboxUrl]);
+    const secondLightboxUrl = getLightboxImg(tree)?.props.src;
+    assert.ok(secondLightboxUrl && secondLightboxUrl !== firstLightboxUrl);
+
+    // Close lightbox -> revokes second URL
+    const closeLb = findElements(tree, (el) => el.props?.['aria-label'] === 'dayMedia.lightboxClose')[0];
+    closeLb.props.onClick();
+    tree = harness.render({ day, conversation: conv, onClose() {} });
+    tree = harness.render({ day, conversation: conv, onClose() {} });
+    assert.deepStrictEqual(revoked, [firstLightboxUrl, secondLightboxUrl]);
+
+    // Switching conversation cancels unresolved batch so stale result does not publish
+    pendingReads = [];
+    const conv2Day = {
+      dayKey: '2025-05-02',
+      dateLabel: '02/05',
+      mediaList: [{ id: 'x-0', path: 'dup.jpg', name: 'd1.jpg', kind: 'image', senderName: 'Lan', timestamp: 1700000000000 }],
+    };
+    harness.render({ day: conv2Day, conversation: { id: 'c2' }, onClose() {} });
+    const staleReq = pendingReads.shift();
+    harness.render({ day: conv2Day, conversation: { id: 'c3' }, onClose() {} });
+    const freshReq = pendingReads.shift();
+    staleReq.resolve(new Map([['dup.jpg', new Blob(['stale'])]]));
+    await flush();
+    tree = harness.render({ day: conv2Day, conversation: { id: 'c3' }, onClose() {} });
+    assert.equal(countLoadedBlobs(tree), 0, 'cancelled conversation read must not publish stale blobs');
+    freshReq.resolve(new Map([['dup.jpg', new Blob(['fresh'])]]));
+    await flush();
+    tree = harness.render({ day: conv2Day, conversation: { id: 'c3' }, onClose() {} });
+    assert.equal(countLoadedBlobs(tree), 1);
+
+    // Duplicate media paths across batches are read only once while all display items remain rendered
+    pendingReads = [];
+    const dupItems = [
+      ...Array.from({ length: 12 }, (_, i) => ({ id: `d-${i}`, path: i === 0 ? 'shared.jpg' : `u-${i}.jpg`, name: `${i}.jpg`, kind: 'image', senderName: 'Lan', timestamp: 1700000000000 + i })),
+      { id: 'd-12', path: 'shared.jpg', name: 'dup.jpg', kind: 'image', senderName: 'Lan', timestamp: 1700000000020 },
+    ];
+    const dupDay = { dayKey: '2025-05-03', dateLabel: '03/05', mediaList: dupItems };
+    tree = harness.render({ day: dupDay, conversation: { id: 'c4' }, onClose() {} });
+    const allRequestedPaths = [];
+    while (pendingReads.length > 0) {
+      const req = pendingReads.shift();
+      allRequestedPaths.push(...req.batch);
+      req.resolve(new Map(req.batch.map((p) => [p, new Blob([`${p}-${allRequestedPaths.length}`])])));
+      await flush();
+      tree = harness.render({ day: dupDay, conversation: { id: 'c4' }, onClose() {} });
+    }
+    assert.equal(allRequestedPaths.filter((p) => p === 'shared.jpg').length, 1, 'duplicate media paths should be read only once');
+    assert.equal(getDayItemElements(tree).length, 13, 'all duplicate display items remain rendered');
+    assert.equal(countLoadedBlobs(tree), 13, 'both duplicate items receive the loaded blob');
+
+    // Unmount revokes an open lightbox URL and ignores an in-flight batch resolving afterward
+    pendingReads = [];
+    const unmountDay = {
+      dayKey: '2025-05-04',
+      dateLabel: '04/05',
+      mediaList: Array.from({ length: 24 }, (_, i) => ({
+        id: `u-${i}`,
+        path: `unmount-${i}.jpg`,
+        name: `u-${i}.jpg`,
+        kind: 'image',
+        senderName: 'Lan',
+        timestamp: 1700000000000 + i,
+      })),
+    };
+    tree = harness.render({ day: unmountDay, conversation: { id: 'c5' }, onClose() {} });
+    const firstBatch = pendingReads.shift();
+    firstBatch.resolve(new Map(firstBatch.batch.map((p) => [p, new Blob([p])])));
+    await flush();
+    tree = harness.render({ day: unmountDay, conversation: { id: 'c5' }, onClose() {} });
+    getDayItemElements(tree)[0].props.onOpenLightbox('u-0');
+    tree = harness.render({ day: unmountDay, conversation: { id: 'c5' }, onClose() {} });
+    tree = harness.render({ day: unmountDay, conversation: { id: 'c5' }, onClose() {} });
+    const openBeforeUnmount = getLightboxImg(tree)?.props.src || '';
+    assert.ok(openBeforeUnmount, 'lightbox open before unmount');
+    assert.equal(pendingReads.length, 1, 'second batch still in flight');
+    const secondBatch = pendingReads.shift();
+    const revokedBefore = revoked.filter((u) => u === openBeforeUnmount).length;
+    harness.unmount();
+    assert.equal(revoked.filter((u) => u === openBeforeUnmount).length, revokedBefore + 1, 'unmount must revoke open lightbox URL exactly once');
+    const updatesAtUnmount = harness.getStateUpdateCount();
+    secondBatch.resolve(new Map(secondBatch.batch.map((p) => [p, new Blob([p])])));
+    await flush();
+    assert.equal(harness.getStateUpdateCount(), updatesAtUnmount, 'in-flight read resolved after unmount must not update state');
+  } finally {
+    URL.createObjectURL = prevCreate;
+    URL.revokeObjectURL = prevRevoke;
+    globalThis.document = prevDoc;
+  }
+});

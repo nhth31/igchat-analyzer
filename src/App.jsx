@@ -32,6 +32,29 @@ const IDLE_MESSAGES_STATE = Object.freeze({
   error: '',
 });
 
+function sameParticipants(left, right) {
+  if (left === right) return true;
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = typeof left[i] === 'string' ? left[i] : left[i]?.name;
+    const b = typeof right[i] === 'string' ? right[i] : right[i]?.name;
+    if (a !== b) return false;
+  }
+  return true;
+}
+
+function mergeStableConversations(prevList, nextList) {
+  if (!Array.isArray(prevList) || prevList.length === 0) return nextList;
+  const prevById = new Map(prevList.map((item) => [item.id, item]));
+  return nextList.map((next) => {
+    const prev = prevById.get(next.id);
+    if (prev && sameParticipants(prev.participants, next.participants)) {
+      return { ...next, participants: prev.participants };
+    }
+    return next;
+  });
+}
+
 function ImportFeedback({ summary, error, phase, progress, onDismiss }) {
   const { t, formatNumber } = useI18n();
   if (error) {
@@ -324,6 +347,8 @@ export default function App() {
   const writeLockRef = useRef(false);
   const [conversations, setConversations] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
   const [messagesState, setMessagesState] = useState(IDLE_MESSAGES_STATE);
   const [messagesVersion, setMessagesVersion] = useState(0);
   const [query, setQuery] = useState('');
@@ -465,18 +490,28 @@ export default function App() {
     setMessagesVersion((version) => version + 1);
   }, []);
 
-  const reloadConversations = async () => {
+  const handleSelectConversation = useCallback((id) => {
+    selectedIdRef.current = id;
+    setSelectedId(id);
+  }, []);
+
+  const reloadConversations = async (touchedIds = null) => {
     const saved = await getConversations();
-    setConversations(saved);
-    setSelectedId((current) => current && saved.some((conversation) => conversation.id === current)
-      ? current
-      : saved[0]?.id || null);
-    setMessagesVersion((version) => version + 1);
+    const validIds = new Set(saved.map((conversation) => conversation.id));
+    setConversations((prev) => mergeStableConversations(prev, saved));
+    setSelectedId((latest) => (latest && validIds.has(latest) ? latest : saved[0]?.id || null));
+    const current = selectedIdRef.current;
+    if (current && validIds.has(current) && (touchedIds === null || touchedIds.includes(current))) {
+      setMessagesVersion((version) => version + 1);
+    }
   };
 
   const finalizeImport = async (result) => {
     setImportSummary(result);
-    await reloadConversations();
+    const touchedIds = Array.isArray(result?.touchedConversationIds)
+      ? result.touchedConversationIds
+      : null;
+    await reloadConversations(touchedIds);
     // Ask the browser to keep this data out of automatic eviction.
     await requestPersistentStorage();
     await refreshStorageInfo();
@@ -539,6 +574,15 @@ export default function App() {
   const messagesReady = currentReadMatches && messagesState.status === 'ready';
   const messagesError = currentReadMatches && messagesState.status === 'error' ? messagesState.error : '';
   const selectedMessages = messagesReady ? messagesState.messages : EMPTY_MESSAGES;
+
+  // Release the worker search index when the backing messages array is replaced
+  // or cleared, while reusing it across viewer close/reopen on the same array.
+  useEffect(() => {
+    if (!selectedMessages || selectedMessages === EMPTY_MESSAGES) return undefined;
+    return () => {
+      releaseSearchSession(selectedMessages);
+    };
+  }, [selectedMessages]);
 
   const handleDeleteConversation = async (conversationId) => {
     if (writeLockRef.current) return false;
@@ -621,7 +665,7 @@ export default function App() {
         selectedId={selectedId}
         query={query}
         setQuery={setQuery}
-        setSelectedId={setSelectedId}
+        setSelectedId={handleSelectConversation}
         setViewerRequest={setViewerRequest}
         setCurrentView={setCurrentView}
         sidebarOpen={sidebarOpen}

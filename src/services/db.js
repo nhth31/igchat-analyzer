@@ -494,7 +494,7 @@ function mergePendingDuplicate(target, incoming, pendingMediaUpgrades, conversat
   }
 }
 
-function persistMessageBatch(db, conversation, messages, existingKeys, trackedConversations, pendingMediaUpgrades, summary) {
+function persistMessageBatch(db, conversation, messages, existingKeys, trackedConversations, pendingMediaUpgrades, summary, markTouched) {
   const conversationId = conversation.id;
   const pendingById = new Map();
   const reactionUpdates = new Map();
@@ -535,6 +535,7 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
 
   const stores = reactionUpdates.size > 0 ? ['messages', 'conversations', 'media'] : ['messages', 'conversations'];
   const transactionCounts = { conversationsImported: 0, conversationsUpdated: 0 };
+  const committed = { inserted: pendingById.size, reactionsUpdated: 0 };
   return runTransactionOnDb(db, stores, 'readwrite', (transaction, abortWith) => {
     const store = transaction.objectStore('messages');
     const mediaStore = reactionUpdates.size > 0 ? transaction.objectStore('media') : null;
@@ -556,7 +557,9 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
         }
         const commitReactions = (resolvedReactions) => {
           if (reactionsEqual(existing.reactions, resolvedReactions)) return;
-          safePut(transaction, store, { ...existing, reactions: resolvedReactions }, abortWith);
+          if (safePut(transaction, store, { ...existing, reactions: resolvedReactions }, abortWith)) {
+            committed.reactionsUpdated += 1;
+          }
         };
         if (stickerChecks.length === 0) {
           commitReactions(reactions);
@@ -583,8 +586,8 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
       };
     }
     scheduleConversationMetadataUpdate(transaction, conversation, trackedConversations, transactionCounts, pendingById.size, abortWith);
-    return pendingById.size;
-  }).then((committedCount) => {
+    return committed;
+  }).then((result) => {
     const state = pendingMediaUpgrades.get(conversationId);
     for (const [key, record] of pendingById) {
       existingKeys.add(key);
@@ -593,7 +596,10 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
       }
     }
     trackedConversations.add(conversationId);
-    summary.messagesImported += committedCount;
+    if (result.inserted > 0 || result.reactionsUpdated > 0) {
+      markTouched(conversationId);
+    }
+    summary.messagesImported += result.inserted;
     summary.duplicates += duplicates;
     summary.conversationsImported += transactionCounts.conversationsImported;
     summary.conversationsUpdated += transactionCounts.conversationsUpdated;
@@ -640,7 +646,7 @@ function applyMediaSlotChoices(existing, slots, slotResults) {
 }
 
 async function reconcileMediaUpgrades(db, conversationId, state, targetUris, existingMediaKeys) {
-  if (!state || state.entries.size === 0 || existingMediaKeys.size === 0) return;
+  if (!state || state.entries.size === 0 || existingMediaKeys.size === 0) return false;
   let candidateIds;
   if (targetUris !== null) {
     candidateIds = new Set();
@@ -649,7 +655,7 @@ async function reconcileMediaUpgrades(db, conversationId, state, targetUris, exi
       if (!ids) continue;
       for (const id of ids) candidateIds.add(id);
     }
-    if (candidateIds.size === 0) return;
+    if (candidateIds.size === 0) return false;
   } else {
     candidateIds = state.entries.keys();
   }
@@ -671,7 +677,7 @@ async function reconcileMediaUpgrades(db, conversationId, state, targetUris, exi
     }
     if (hasExisting) targetIds.push(id);
   }
-  if (targetIds.length === 0) return;
+  if (targetIds.length === 0) return false;
 
   const updates = [];
   await runTransactionOnDb(db, 'messages', 'readonly', (transaction) => {
@@ -709,7 +715,7 @@ async function reconcileMediaUpgrades(db, conversationId, state, targetUris, exi
     }
   });
 
-  if (updates.length === 0) return;
+  if (updates.length === 0) return false;
 
   await runTransactionOnDb(db, 'messages', 'readwrite', (transaction, abortWith) => {
     const messagesStore = transaction.objectStore('messages');
@@ -717,12 +723,14 @@ async function reconcileMediaUpgrades(db, conversationId, state, targetUris, exi
       if (!safePut(transaction, messagesStore, record, abortWith)) return;
     }
   });
+  return true;
 }
 
-function persistMediaBatch(db, mediaRecords, existingKeys, summary) {
+function persistMediaBatch(db, mediaRecords, existingKeys, summary, markTouched) {
   const records = [];
   const batchKeys = [];
   const batchPaths = [];
+  const batchConvIds = new Set();
   const seenInBatch = new Set();
 
   for (const item of mediaRecords) {
@@ -731,6 +739,7 @@ function persistMediaBatch(db, mediaRecords, existingKeys, summary) {
     seenInBatch.add(id);
     batchKeys.push(id);
     batchPaths.push(item.path);
+    batchConvIds.add(item.conversationId);
     records.push({ ...item, id });
   }
 
@@ -744,6 +753,7 @@ function persistMediaBatch(db, mediaRecords, existingKeys, summary) {
     return records.length;
   }).then((committedCount) => {
     for (const key of batchKeys) existingKeys.add(key);
+    for (const cid of batchConvIds) markTouched(cid);
     summary.mediaImported += committedCount;
     return batchPaths;
   });
@@ -803,6 +813,7 @@ export function createImportSummary(seedErrors = []) {
     duplicates: 0,
     failed: 0,
     errors: [...(Array.isArray(seedErrors) ? seedErrors : [])],
+    touchedConversationIds: [],
   };
 }
 
@@ -829,9 +840,24 @@ export async function openImportSession(seedErrors = []) {
   const mediaKeys = new Map();
   const trackedConversations = new Set();
   const pendingMediaUpgrades = new Map();
+  const touchedSet = new Set();
+
+  const markTouched = (id) => {
+    if (!id || touchedSet.has(id)) return;
+    touchedSet.add(id);
+    summary.touchedConversationIds.push(id);
+  };
+
+  const releaseConversation = (conversationId) => {
+    if (!conversationId) return;
+    messageKeys.delete(conversationId);
+    mediaKeys.delete(conversationId);
+    pendingMediaUpgrades.delete(conversationId);
+  };
 
   return {
     summary,
+    releaseConversation,
 
     async addMessages(conversation) {
       const messageList = conversation?.messages || [];
@@ -844,7 +870,7 @@ export async function openImportSession(seedErrors = []) {
       }
 
       for (const batch of splitBatches(messageList)) {
-        await persistMessageBatch(db, conversation, batch, existingKeys, trackedConversations, pendingMediaUpgrades, summary);
+        await persistMessageBatch(db, conversation, batch, existingKeys, trackedConversations, pendingMediaUpgrades, summary, markTouched);
       }
     },
 
@@ -859,27 +885,34 @@ export async function openImportSession(seedErrors = []) {
 
       const committedUris = new Set();
       for (const batch of splitBatches(mediaList)) {
-        const paths = await persistMediaBatch(db, batch, existingKeys, summary);
+        const paths = await persistMediaBatch(db, batch, existingKeys, summary, markTouched);
         for (const path of paths) committedUris.add(path);
       }
       const pending = pendingMediaUpgrades.get(conversationId);
       if (pending?.entries.size && committedUris.size > 0) {
-        await reconcileMediaUpgrades(db, conversationId, pending, committedUris, existingKeys);
+        if (await reconcileMediaUpgrades(db, conversationId, pending, committedUris, existingKeys)) {
+          markTouched(conversationId);
+        }
       }
     },
 
     async saveConversation(conversation) {
-      const pending = pendingMediaUpgrades.get(conversation.id);
-      if (pending?.entries.size) {
-        let existingKeys = mediaKeys.get(conversation.id);
-        if (!existingKeys) {
-          existingKeys = await loadExistingKeys(db, 'media', 'conversationId', conversation.id);
-          mediaKeys.set(conversation.id, existingKeys);
+      try {
+        const pending = pendingMediaUpgrades.get(conversation.id);
+        if (pending?.entries.size) {
+          let existingKeys = mediaKeys.get(conversation.id);
+          if (!existingKeys) {
+            existingKeys = await loadExistingKeys(db, 'media', 'conversationId', conversation.id);
+            mediaKeys.set(conversation.id, existingKeys);
+          }
+          if (await reconcileMediaUpgrades(db, conversation.id, pending, null, existingKeys)) {
+            markTouched(conversation.id);
+          }
         }
-        await reconcileMediaUpgrades(db, conversation.id, pending, null, existingKeys);
+        await persistConversation(db, conversation, trackedConversations, summary);
+      } finally {
+        releaseConversation(conversation?.id);
       }
-      pendingMediaUpgrades.delete(conversation.id);
-      await persistConversation(db, conversation, trackedConversations, summary);
     },
 
     recordFailure(conversation, error) {
@@ -894,6 +927,7 @@ export async function openImportSession(seedErrors = []) {
       mediaKeys.clear();
       trackedConversations.clear();
       pendingMediaUpgrades.clear();
+      touchedSet.clear();
     },
   };
 }
@@ -917,6 +951,7 @@ export async function importConversations(result = {}) {
         await session.saveConversation(conversation);
       } catch (error) {
         session.recordFailure(conversation, error);
+        session.releaseConversation(conversation?.id);
       }
     }
   } finally {

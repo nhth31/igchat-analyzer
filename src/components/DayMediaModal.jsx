@@ -122,7 +122,7 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
     setMediaBlobs(new Map());
     setLightboxItemId(null);
 
-    const paths = mediaKey ? mediaKey.split('\u0000') : [];
+    const paths = mediaKey ? [...new Set(mediaKey.split('\u0000'))] : [];
     if (!conversationId || paths.length === 0) {
       setMediaLoaded(true);
       return () => { cancelled = true; };
@@ -130,9 +130,14 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
 
     (async () => {
       const collected = new Map();
+      // Show the first batch immediately, then double the batch interval to avoid copying the full map every 12 files.
+      let batchCount = 0;
+      let batchGap = 1;
+      let nextFlushBatch = 1;
       for (let index = 0; index < paths.length; index += MEDIA_BATCH_SIZE) {
         if (cancelled) return;
         const batch = paths.slice(index, index + MEDIA_BATCH_SIZE);
+        batchCount += 1;
         try {
           const found = await getMediaMany(conversationId, batch);
           for (const [path, blob] of found) collected.set(path, blob);
@@ -140,7 +145,12 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
           // Leave missing entries; the item renders the "not available" state.
         }
         if (cancelled) return;
-        setMediaBlobs(new Map(collected));
+        const isLast = index + MEDIA_BATCH_SIZE >= paths.length;
+        if (isLast || batchCount >= nextFlushBatch) {
+          setMediaBlobs(new Map(collected));
+          batchGap *= 2;
+          nextFlushBatch = batchCount + batchGap;
+        }
       }
       if (!cancelled) setMediaLoaded(true);
     })();
@@ -168,20 +178,17 @@ export default function DayMediaModal({ day, conversation, onClose, onSelectDate
     if (canGoNext) setLightboxItemId(imageItems[lightboxIndex + 1].id);
   };
 
+  const lightboxBlob = lightboxItem ? mediaBlobs.get(lightboxItem.path) || null : null;
+
   useEffect(() => {
-    if (!lightboxItem) {
+    if (!lightboxBlob) {
       setLightboxBlobUrl('');
       return undefined;
     }
-    const blob = mediaBlobs.get(lightboxItem.path);
-    if (!blob) {
-      setLightboxBlobUrl('');
-      return undefined;
-    }
-    const url = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(lightboxBlob);
     setLightboxBlobUrl(url);
     return () => URL.revokeObjectURL(url);
-  }, [lightboxItem, mediaBlobs]);
+  }, [lightboxBlob]);
 
   useEffect(() => {
     if (!lightboxItem) return undefined;

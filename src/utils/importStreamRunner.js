@@ -42,6 +42,7 @@ export async function runImportStream(file, dependencies = {}) {
           await session.addMessages(event.conversation);
         } catch (error) {
           failedConversations.add(event.conversation.id);
+          session.releaseConversation?.(event.conversation.id);
           session.recordFailure(event.conversation, error);
         }
         emitProgress(event.conversation?.title || event.conversation?.folderName || '');
@@ -51,11 +52,13 @@ export async function runImportStream(file, dependencies = {}) {
           await session.addMedia(event.conversationId, event.media);
         } catch (error) {
           failedConversations.add(event.conversationId);
+          session.releaseConversation?.(event.conversationId);
           session.recordFailure({ id: event.conversationId }, error);
         }
       } else if (event.type === 'conversation-done') {
         conversationsProcessed += 1;
         if (failedConversations.has(event.conversation.id)) {
+          session.releaseConversation?.(event.conversation.id);
           emitProgress();
           continue;
         }
@@ -64,6 +67,8 @@ export async function runImportStream(file, dependencies = {}) {
         } catch (error) {
           failedConversations.add(event.conversation.id);
           session.recordFailure(event.conversation, error);
+        } finally {
+          session.releaseConversation?.(event.conversation.id);
         }
         emitProgress(event.conversation?.title || '');
       }

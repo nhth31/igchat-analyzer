@@ -145,10 +145,14 @@ export function querySearchSession(sessionId, query, options, limit = 500) {
   });
 }
 
-export function releaseSearchSession() {
+export function releaseSearchSession(expectedMessages) {
   const current = searchSessionCache;
+  if (!current) return;
+  if (expectedMessages !== undefined && current.messagesRef !== expectedMessages) {
+    return;
+  }
   searchSessionCache = null;
-  if (!sharedWorker || !current) return;
+  if (!sharedWorker) return;
   try {
     sharedWorker.postMessage({
       id: 0,

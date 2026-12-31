@@ -2,6 +2,7 @@ import { wasmCore } from '../wasm/loader.js';
 import { packRawSearchContents, packSearchMessages } from './wasmPack.js';
 import {
   searchTranscriptJs,
+  findFirstMessageIndexForDay,
   transcriptDayKey,
   formatTranscriptTime,
   formatTranscriptDate,
@@ -11,6 +12,7 @@ import {
 
 export {
   searchTranscriptJs,
+  findFirstMessageIndexForDay,
   transcriptDayKey,
   formatTranscriptTime,
   formatTranscriptDate,
