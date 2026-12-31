@@ -12,6 +12,17 @@ pub use search::TranscriptSearchEngine;
 
 const JSON_SERIALIZER: Serializer = Serializer::json_compatible();
 
+fn serialize_stats_result(result: &stats::ConversationStatsResult) -> Result<JsValue, JsValue> {
+    if result.messageRatio.contains_key("__proto__") {
+        let json = serde_json::to_string(result)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        return js_sys::JSON::parse(&json);
+    }
+    result
+        .serialize(&JSON_SERIALIZER)
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
 #[wasm_bindgen]
 pub fn fix_encoding(input: &str) -> String {
     encoding::fix_encoding(input)
@@ -78,9 +89,7 @@ pub fn calculate_conversation_stats(
         exclude_reactions: exclude_reactions.unwrap_or(defaults.exclude_reactions),
     };
     let result = stats::calculate_conversation_stats_with_options(&messages, &participants, options);
-    result
-        .serialize(&JSON_SERIALIZER)
-        .map_err(|e| JsValue::from_str(&e.to_string()))
+    serialize_stats_result(&result)
 }
 
 #[wasm_bindgen]
@@ -115,9 +124,7 @@ pub fn calculate_conversation_stats_packed(
         has_dst,
         options,
     );
-    result
-        .serialize(&JSON_SERIALIZER)
-        .map_err(|e| JsValue::from_str(&e.to_string()))
+    serialize_stats_result(&result)
 }
 
 #[wasm_bindgen]

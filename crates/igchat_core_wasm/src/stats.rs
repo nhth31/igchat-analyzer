@@ -520,17 +520,19 @@ pub fn calculate_conversation_stats_packed_with_options(
             });
         }
 
-        let mut map = serde_json::Map::with_capacity(5 + p_count);
+        let mut map = serde_json::Map::with_capacity(6);
         map.insert("key".to_string(), serde_json::Value::String(key));
         map.insert("date".to_string(), serde_json::Value::String(date));
         map.insert("shortDate".to_string(), serde_json::Value::String(short_date));
         map.insert("daily".to_string(), serde_json::Value::Number(day.daily.into()));
         map.insert("cumulative".to_string(), serde_json::Value::Number(day.cumulative.into()));
+        let mut by_sender = serde_json::Map::with_capacity(p_count);
         for (sid, &cnt) in day.senders.iter().enumerate() {
             if cnt > 0 && sid < p_count {
-                map.insert(all_participants[sid].clone(), serde_json::Value::Number(cnt.into()));
+                by_sender.insert(all_participants[sid].clone(), serde_json::Value::Number(cnt.into()));
             }
         }
+        map.insert("bySender".to_string(), serde_json::Value::Object(by_sender));
         timeline_daily_active.push(serde_json::Value::Object(map));
     }
 
@@ -550,15 +552,17 @@ pub fn calculate_conversation_stats_packed_with_options(
                     active_idx += 1;
                 } else {
                     let (key, date, short_date) = format_day_strings(ord);
-                    let mut map = serde_json::Map::with_capacity(5 + p_count);
+                    let mut map = serde_json::Map::with_capacity(6);
                     map.insert("key".to_string(), serde_json::Value::String(key));
                     map.insert("date".to_string(), serde_json::Value::String(date));
                     map.insert("shortDate".to_string(), serde_json::Value::String(short_date));
                     map.insert("daily".to_string(), serde_json::Value::Number(0u32.into()));
                     map.insert("cumulative".to_string(), serde_json::Value::Number(running_cumulative.into()));
+                    let mut by_sender = serde_json::Map::with_capacity(p_count);
                     for name in &all_participants {
-                        map.insert(name.clone(), serde_json::Value::Number(0u32.into()));
+                        by_sender.insert(name.clone(), serde_json::Value::Number(0u32.into()));
                     }
+                    map.insert("bySender".to_string(), serde_json::Value::Object(by_sender));
                     continuous.push(serde_json::Value::Object(map));
                 }
             }
@@ -825,9 +829,43 @@ mod tests {
         assert_eq!(res.timelineDaily.len(), 3);
         assert_eq!(res.timelineDailyActive.len(), 2);
         assert_eq!(res.timelineDaily[1]["daily"], 0);
-        assert_eq!(res.timelineDaily[1]["A"], 0);
-        assert_eq!(res.timelineDaily[1]["B"], 0);
+        assert_eq!(res.timelineDaily[1]["bySender"]["A"], 0);
+        assert_eq!(res.timelineDaily[1]["bySender"]["B"], 0);
         assert_eq!(res.timelineDaily[1]["cumulative"], 1);
+    }
+
+    #[test]
+    fn test_packed_stats_isolates_special_sender_names_in_by_sender() {
+        let day = 20520.0 * 86_400_000.0 + 2.0 * 3_600_000.0;
+        let next = day + 2.0 * 86_400_000.0;
+        let senders = vec![
+            "daily".to_string(),
+            "key".to_string(),
+            "bySender".to_string(),
+            "__proto__".to_string(),
+            "a.b[0]".to_string(),
+        ];
+        let ts = [day, day + 1000.0, day + 2000.0, day + 3000.0, day + 4000.0, next];
+        let sids = [0, 1, 2, 3, 4, 1];
+        let contents = ["h", "h", "h", "h", "h", "h"];
+        let mut bytes = Vec::new();
+        let mut lens = Vec::new();
+        for c in contents {
+            bytes.extend_from_slice(c.as_bytes());
+            lens.push(c.len() as u32);
+        }
+
+        let res = calculate_conversation_stats_packed(
+            &ts, &sids, &senders, &bytes, &lens, &senders, -420, false,
+        );
+        assert_eq!(res.timelineDaily[0]["daily"], 5);
+        assert_eq!(res.timelineDaily[0]["key"], "2026-03-08");
+        assert_eq!(res.timelineDaily[1]["daily"], 0);
+        for name in &senders {
+            assert_eq!(res.timelineDaily[0]["bySender"][name], 1);
+            assert_eq!(res.timelineDaily[1]["bySender"][name], 0);
+        }
+        assert_eq!(res.timelineDaily[2]["bySender"]["key"], 1);
     }
 
     #[test]

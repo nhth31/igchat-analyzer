@@ -56,21 +56,24 @@ function getSharedWorker() {
   return worker;
 }
 
-function sendWorkerRequest(type, payload, transferables = []) {
-  const worker = getSharedWorker();
-  const id = nextRequestId++;
+function sendWorkerRequest(type, payload, transferables = [], onSyncError = null) {
   return new Promise((resolve, reject) => {
-    pendingRequests.set(id, { resolve, reject });
+    let id;
     try {
+      const worker = getSharedWorker();
+      id = nextRequestId++;
+      pendingRequests.set(id, { resolve, reject });
       worker.postMessage({ id, type, payload }, transferables);
     } catch (error) {
-      pendingRequests.delete(id);
+      if (id !== undefined) pendingRequests.delete(id);
+      onSyncError?.(error);
       reject(error);
     }
   });
 }
 
-export function analyzeMessagesInWorker(messages, participants, analysisOptions = null) {
+export async function analyzeMessagesInWorker(messages, participants, analysisOptions = null) {
+  getSharedWorker();
   const packed = packAnalyzeMessages(messages);
   return sendWorkerRequest(
     'ANALYZE_PACKED',
@@ -89,8 +92,16 @@ export function ensureSearchSession(messages) {
     return searchSessionCache.promise;
   }
 
+  let payload;
+  try {
+    getSharedWorker();
+    payload = collectSearchWorkerPayload(messages);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+
   const sessionId = nextSessionId++;
-  const payload = collectSearchWorkerPayload(messages);
+  let syncFailed = false;
   const promise = sendWorkerRequest(
     'SEARCH_INIT',
     {
@@ -107,6 +118,7 @@ export function ensureSearchSession(messages) {
       payload.senderIds.buffer,
       payload.hasMedia.buffer,
     ],
+    () => { syncFailed = true; },
   ).catch((error) => {
     if (searchSessionCache?.sessionId === sessionId) {
       searchSessionCache = null;
@@ -114,11 +126,13 @@ export function ensureSearchSession(messages) {
     throw error;
   });
 
-  searchSessionCache = {
-    messagesRef: messages,
-    sessionId,
-    promise,
-  };
+  if (!syncFailed) {
+    searchSessionCache = {
+      messagesRef: messages,
+      sessionId,
+      promise,
+    };
+  }
   return promise;
 }
 

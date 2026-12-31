@@ -95,8 +95,8 @@ test('stats exclude reactions while keeping the source transcript untouched', as
     { key: '2026-03-12', daily: 1, cumulative: 5 },
   ]);
   assert.equal(stats.timelineDaily[3].daily, 0);
-  assert.equal(stats.timelineDaily[3].A, 0);
-  assert.equal(stats.timelineDaily[3].B, 0);
+  assert.equal(stats.timelineDaily[3].bySender.A, 0);
+  assert.equal(stats.timelineDaily[3].bySender.B, 0);
   assert.equal(stats.timelineDaily[3].cumulative, 4);
 
   assert.deepEqual(stats.timelineDailyActive.map(({ key, daily, cumulative }) => ({ key, daily, cumulative })), [
@@ -105,8 +105,8 @@ test('stats exclude reactions while keeping the source transcript untouched', as
     { key: '2026-03-10', daily: 1, cumulative: 4 },
     { key: '2026-03-12', daily: 1, cumulative: 5 },
   ]);
-  assert.equal(stats.timelineDaily[0].A, 1);
-  assert.equal(stats.timelineDaily[0].B, 1);
+  assert.equal(stats.timelineDaily[0].bySender.A, 1);
+  assert.equal(stats.timelineDaily[0].bySender.B, 1);
 });
 
 test('a one-day conversation uses one day as the average denominator', async () => {
@@ -1139,8 +1139,8 @@ test('calculateConversationStats fills all zero-message days between first and l
   // Days 2 and 4 have 0 messages
   assert.equal(stats.timelineDaily[1].daily, 0);
   assert.equal(stats.timelineDaily[1].cumulative, 1);
-  assert.equal(stats.timelineDaily[1].A, 0);
-  assert.equal(stats.timelineDaily[1].B, 0);
+  assert.equal(stats.timelineDaily[1].bySender.A, 0);
+  assert.equal(stats.timelineDaily[1].bySender.B, 0);
 
   assert.equal(stats.timelineDaily[3].daily, 0);
   assert.equal(stats.timelineDaily[3].cumulative, 4);
@@ -2879,17 +2879,17 @@ test('timelineBuckets chooses automatic granularity and aggregates weekly and mo
   assert.equal(defaultTimelineGranularity(900), 'monthly');
 
   const days = [
-    { key: '2026-01-05', date: '05/01/2026', shortDate: '05/01', daily: 0, cumulative: 0, A: 0, B: 0 }, // Mon W1
-    { key: '2026-01-06', date: '06/01/2026', shortDate: '06/01', daily: 5, cumulative: 5, A: 3, B: 2 }, // Tue W1
-    { key: '2026-01-12', date: '12/01/2026', shortDate: '12/01', daily: 4, cumulative: 9, A: 1, B: 3 }, // Mon W2
-    { key: '2026-02-02', date: '02/02/2026', shortDate: '02/02', daily: 7, cumulative: 16, A: 4, B: 3 }, // Feb
+    { key: '2026-01-05', date: '05/01/2026', shortDate: '05/01', daily: 0, cumulative: 0, bySender: { A: 0, B: 0 } }, // Mon W1
+    { key: '2026-01-06', date: '06/01/2026', shortDate: '06/01', daily: 5, cumulative: 5, bySender: { A: 3, B: 2 } }, // Tue W1
+    { key: '2026-01-12', date: '12/01/2026', shortDate: '12/01', daily: 4, cumulative: 9, bySender: { A: 1, B: 3 } }, // Mon W2
+    { key: '2026-02-02', date: '02/02/2026', shortDate: '02/02', daily: 7, cumulative: 16, bySender: { A: 4, B: 3 } }, // Feb
   ];
 
   const weekly = aggregateTimelineBuckets(days, ['A', 'B'], 'weekly');
   assert.equal(weekly.length, 3);
   assert.equal(weekly[0].daily, 5);
-  assert.equal(weekly[0].A, 3);
-  assert.equal(weekly[0].B, 2);
+  assert.equal(weekly[0].bySender.A, 3);
+  assert.equal(weekly[0].bySender.B, 2);
   assert.equal(weekly[0].cumulative, 5);
   assert.equal(weekly[0].firstActiveKey, '2026-01-06');
 
@@ -2897,13 +2897,64 @@ test('timelineBuckets chooses automatic granularity and aggregates weekly and mo
   assert.equal(monthly.length, 2);
   assert.equal(monthly[0].date, 'Tháng 1/2026');
   assert.equal(monthly[0].daily, 9);
-  assert.equal(monthly[0].A, 4);
-  assert.equal(monthly[0].B, 5);
+  assert.equal(monthly[0].bySender.A, 4);
+  assert.equal(monthly[0].bySender.B, 5);
   assert.equal(monthly[0].firstActiveKey, '2026-01-06');
   assert.equal(monthly[1].date, 'Tháng 2/2026');
   assert.equal(monthly[1].daily, 7);
   assert.equal(monthly[1].cumulative, 16);
   assert.equal(monthly[1].firstActiveKey, '2026-02-02');
+});
+
+test('timeline isolates reserved, dotted, and prototype-like sender names in bySender', async () => {
+  const { initWasm } = await import('./src/wasm/loader.js');
+  const { calculateConversationStatsJs, calculateConversationStatsWasm } = await import('./src/utils/statsCalculator.js');
+  const { aggregateTimelineBuckets, getSenderCount } = await import('./src/utils/timelineBuckets.js');
+  await initWasm();
+
+  const dailyMsgs = [
+    message(8, 9, 'daily', 'hi'),
+    message(8, 10, 'B', 'yo'),
+    message(8, 11, 'Ghost', 'Reacted ❤️ to your message'),
+  ];
+  const jsDaily = calculateConversationStatsJs(dailyMsgs, ['daily', 'B']);
+  const wasmDaily = calculateConversationStatsWasm(dailyMsgs, ['daily', 'B']);
+  assert.equal(jsDaily.timelineDaily[0].daily, 2);
+  assert.equal(jsDaily.timelineDaily[0].bySender.daily, 1);
+  assert.equal(jsDaily.timelineDaily[0].bySender.B, 1);
+  assert.equal(Object.hasOwn(jsDaily.timelineDaily[0].bySender, 'Ghost'), false);
+  assert.deepStrictEqual(wasmDaily, jsDaily);
+
+  const specialNames = ['key', 'bySender', 'a.b[0]', 'constructor', 'toString', '__proto__'];
+  const startMs = Date.UTC(2024, 0, 1, 12, 0, 0);
+  const specialMsgs = [
+    ...specialNames.map((sender, idx) => ({ sender_name: sender, content: 'msg', timestamp_ms: startMs + idx * 60_000 })),
+    { sender_name: 'key', content: 'last', timestamp_ms: startMs + 731 * 86_400_000 },
+  ];
+  const jsSpecial = calculateConversationStatsJs(specialMsgs, specialNames);
+  const wasmSpecial = calculateConversationStatsWasm(specialMsgs, specialNames);
+  assert.equal(jsSpecial.timelineDaily.length, 732);
+  assert.equal(jsSpecial.timelineDaily[0].key, '2024-01-01');
+  assert.equal(jsSpecial.timelineDaily[0].daily, specialNames.length);
+  assert.equal(jsSpecial.timelineDaily[1].daily, 0);
+  for (const name of specialNames) {
+    assert.equal(getSenderCount(jsSpecial.timelineDaily[0], name), 1, `active count for ${name}`);
+    assert.equal(getSenderCount(jsSpecial.timelineDaily[1], name), 0, `gap count for ${name}`);
+    assert.equal(Object.hasOwn(jsSpecial.timelineDaily[0].bySender, name), true, `own bySender key ${name}`);
+    assert.equal(Object.hasOwn(jsSpecial.messageRatio, name), true, `own messageRatio key ${name}`);
+    assert.equal(Object.hasOwn(jsSpecial.hourlyDistribution, name), true, `own hourlyDistribution key ${name}`);
+    assert.equal(Object.hasOwn(wasmSpecial.timelineDaily[0].bySender, name), true, `wasm own bySender key ${name}`);
+  }
+  assert.deepStrictEqual(wasmSpecial, jsSpecial);
+
+  const monthly = aggregateTimelineBuckets(jsSpecial.timelineDaily, specialNames, 'monthly');
+  const weekly = aggregateTimelineBuckets(jsSpecial.timelineDaily, specialNames, 'weekly');
+  assert.equal(monthly[0].key, 'month:2024-01');
+  assert.equal(getSenderCount(monthly[0], 'key'), 1);
+  assert.equal(getSenderCount(monthly.at(-1), 'key'), 1);
+  assert.equal(getSenderCount(monthly[0], '__proto__'), 1);
+  assert.equal(getSenderCount(weekly[0], 'a.b[0]'), 1);
+  assert.equal(getSenderCount(weekly[0], 'constructor'), 1);
 });
 
 test('settings analysis and per-domain external media policy normalize and match domains accurately', async () => {

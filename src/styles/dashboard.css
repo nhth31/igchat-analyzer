@@ -519,9 +519,14 @@
               border-color 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.error-boundary-button:hover {
+.error-boundary-button:hover:not(:disabled) {
   background-color: var(--surface-card-hover);
   border-color: var(--accent-sage);
+}
+
+.error-boundary-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 /* ==========================================================================

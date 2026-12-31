@@ -2,6 +2,20 @@ export const AUTO_WEEKLY_THRESHOLD = 180;
 export const AUTO_MONTHLY_THRESHOLD = 730;
 export const PICKER_WINDOW_SIZE = 120;
 
+function setOwn(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+export function getSenderCount(item, name) {
+  const bySender = item?.bySender;
+  return bySender && Object.hasOwn(bySender, name) ? Number(bySender[name] || 0) : 0;
+}
+
 export function defaultTimelineGranularity(dayCount) {
   const count = Number(dayCount) || 0;
   if (count > AUTO_MONTHLY_THRESHOLD) return 'monthly';
@@ -76,9 +90,10 @@ export function aggregateTimelineBuckets(days = [], participants = [], granulari
         daily: 0,
         cumulative: 0,
         firstActiveKey: '',
+        bySender: {},
       };
       for (let p = 0; p < names.length; p++) {
-        current[names[p]] = 0;
+        setOwn(current.bySender, names[p], 0);
       }
       buckets.push(current);
     }
@@ -96,7 +111,7 @@ export function aggregateTimelineBuckets(days = [], participants = [], granulari
     }
     for (let p = 0; p < names.length; p++) {
       const name = names[p];
-      current[name] += Number(day[name] || 0);
+      setOwn(current.bySender, name, getSenderCount(current, name) + getSenderCount(day, name));
     }
   }
 

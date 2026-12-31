@@ -11,7 +11,7 @@ const COLORS = ['#4f7c67', '#b78a4f', '#7b8f9a', '#9c8294'];
 export default function HabitTimeCard({ distribution = {}, participants = [] }) {
   const { t, formatNumber } = useI18n();
   const rows = HOUR_RANGES.map((bucket) => {
-    const values = participants.map((name) => Number(distribution[name]?.[bucket.key] || 0));
+    const values = participants.map((name) => Number((distribution && Object.hasOwn(distribution, name) ? distribution[name]?.[bucket.key] : 0) || 0));
     return {
       ...bucket,
       label: t(bucket.labelKey),
