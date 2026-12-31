@@ -605,6 +605,7 @@ test('aborted second message batch keeps first batch visible with exact committe
     assert.equal(summary.failed, 1);
     assert.equal(summary.conversationsImported, 1);
     assert.equal(summary.messagesImported, 2000);
+    assert.deepStrictEqual(summary.touchedConversationIds, ['partial_batch_chat']);
     assert.ok(saved, 'partially imported conversation must be visible in conversations list');
     assert.equal(saved.messageCount, 2000);
     assert.equal(saved.lastTimestamp, messages[1999].timestamp_ms);
@@ -3555,10 +3556,12 @@ test('findFirstMessageIndexForDay matches linear lookup across boundaries, missi
 });
 
 test('importMetaZip clears touchedConversationIds on worker error fallback but preserves lists otherwise', async () => {
+  await deleteTestDatabase();
   const { importMetaZip } = await import('./src/utils/importFlow.js');
   const prevWindow = globalThis.window;
   const prevWorker = globalThis.Worker;
-  let workerMode = 'error';
+  let workerMode = 'success';
+  let workerPosts = 0;
 
   globalThis.window = {};
   globalThis.Worker = class FakeZipWorker {
@@ -3568,9 +3571,14 @@ test('importMetaZip clears touchedConversationIds on worker error fallback but p
       this.listeners.get(type).push(fn);
     }
     postMessage(msg) {
+      workerPosts += 1;
       queueMicrotask(() => {
         if (workerMode === 'error') {
           for (const fn of this.listeners.get('error') || []) fn({ message: 'worker crashed mid-import' });
+        } else if (workerMode === 'reject') {
+          for (const fn of this.listeners.get('message') || []) {
+            fn({ data: { id: msg.id, type: 'ERROR', error: 'bad zip structure' } });
+          }
         } else {
           for (const fn of this.listeners.get('message') || []) {
             fn({ data: { id: msg.id, type: 'SUCCESS', summary: { conversationsImported: 1, messagesImported: 2, duplicates: 0, failed: 0, errors: [], touchedConversationIds: ['conv_worker'] } } });
@@ -3582,93 +3590,39 @@ test('importMetaZip clears touchedConversationIds on worker error fallback but p
   };
 
   try {
-    const file = new File(['zip'], 'archive.zip', { type: 'application/zip' });
-    // Normal worker success keeps exact touchedConversationIds
-    workerMode = 'success';
+    const buffer = await makeArchive(async (zip) => {
+      zip.file('messages/inbox/fallback_chat/message_1.json', JSON.stringify({
+        title: 'Fallback Chat',
+        participants: [{ name: 'A' }, { name: 'B' }],
+        messages: [message(8, 8, 'A', 'One', 0, 0), message(8, 8, 'B', 'Two', 1, 0)],
+      }));
+    });
+    const file = new File([buffer], 'archive.zip', { type: 'application/zip' });
+
     const okSummary = await importMetaZip(file);
     assert.deepStrictEqual(okSummary.touchedConversationIds, ['conv_worker']);
 
-    // Worker crash fallback must mark touchedConversationIds unknown (null)
-    // Wait: importMetaZip checks typeof parseStream !== 'function' before using Worker,
-    // so exercise a real error path via useWorker default by mocking Worker + db?
-    // Actually verify via dynamic hook: override fallback? We can't inject parseStream when using Worker.
-    // Exercise non-worker path retains real touchedConversationIds below, and test worker fallback via a
-    // clean module loader stubbing ./importStreamRunner.js.
-    const { readFile } = await import('node:fs/promises');
-    const { transform } = await import('esbuild');
-    const flowUrl = new URL('./src/utils/importFlow.js', import.meta.url).href;
-    const flowSrc = await readFile(new URL('./src/utils/importFlow.js', import.meta.url), 'utf8');
-    const { code } = await transform(flowSrc, {
-      loader: 'js',
-      format: 'cjs',
-      define: { 'import.meta.url': JSON.stringify(flowUrl) },
-    });
-    const loaded = { exports: {} };
-    const fallbackSummary = {
-      conversationsImported: 0,
-      conversationsUpdated: 1,
-      messagesImported: 0,
-      mediaImported: 0,
-      duplicates: 2,
-      failed: 0,
-      errors: [],
-      touchedConversationIds: [],
-    };
-    const stubRequire = (id) => {
-      if (id === '../services/db.js') return { __esModule: true, importConversations: async () => fallbackSummary };
-      if (id === './importStreamRunner.js') return { __esModule: true, runImportStream: async () => fallbackSummary };
-      throw new Error(`Unexpected import: ${id}`);
-    };
-    new Function('require', 'module', 'exports', code)(stubRequire, loaded, loaded.exports);
+    const directSummary = await importMetaZip(file, { useWorker: false });
+    assert.deepStrictEqual(directSummary.touchedConversationIds, ['fallback_chat']);
 
-    let workerPosts = 0;
-    const PrevFake = globalThis.Worker;
-    globalThis.Worker = class CountingErrorWorker extends PrevFake {
-      postMessage(msg) {
-        workerPosts += 1;
-        super.postMessage(msg);
-      }
-    };
+    workerPosts = 0;
     workerMode = 'error';
-    const recovered = await loaded.exports.importMetaZip(file);
-    assert.equal(workerPosts, 1, 'worker must actually start before firing error fallback');
+    const recovered = await importMetaZip(file);
+    assert.equal(workerPosts, 1, 'worker must start before firing error fallback');
     assert.equal(recovered.duplicates, 2, 'fallback summary counters must be preserved');
     assert.equal(recovered.touchedConversationIds, null, 'worker crash fallback must conservatively mark touchedConversationIds as null');
 
-    // Ordinary worker ERROR message must propagate instead of falling back
-    globalThis.Worker = class RejectingWorker extends PrevFake {
-      postMessage(msg) {
-        queueMicrotask(() => {
-          for (const fn of this.listeners.get('message') || []) {
-            fn({ data: { id: msg.id, type: 'ERROR', error: 'bad zip structure' } });
-          }
-        });
-      }
-    };
-    await assert.rejects(() => loaded.exports.importMetaZip(file), /bad zip structure/);
-    globalThis.Worker = PrevFake;
-
-    // Non-worker explicit stream path retains true touchedConversationIds
-    const streamSummary = { ...fallbackSummary, touchedConversationIds: ['conv_stream'] };
-    const loadedStream = { exports: {} };
-    new Function('require', 'module', 'exports', code)((id) => {
-      if (id === '../services/db.js') return { __esModule: true, importConversations: async () => streamSummary };
-      if (id === './importStreamRunner.js') return { __esModule: true, runImportStream: async () => streamSummary };
-      throw new Error(`Unexpected import: ${id}`);
-    }, loadedStream, loadedStream.exports);
-    const direct = await loadedStream.exports.importMetaZip(file, {
-      parseStream: async function* () {},
-      openSession: async () => ({ summary: streamSummary, close() {} }),
-    });
-    assert.deepStrictEqual(direct.touchedConversationIds, ['conv_stream']);
+    workerMode = 'reject';
+    await assert.rejects(() => importMetaZip(file), /bad zip structure/);
   } finally {
     globalThis.window = prevWindow;
     globalThis.Worker = prevWorker;
+    await deleteTestDatabase();
   }
 });
 
-test('importConversations handles null entry safely and tracks media-only, URI-only, unchanged reaction, and partial commit touches', async () => {
-  const { importConversations, openImportSession, getMessages, getConversations } = await import('./src/services/db.js');
+test('importConversations handles null entry safely and tracks media-only, URI-only, and unchanged reaction touches', async () => {
+  const { importConversations, getMessages } = await import('./src/services/db.js');
   await deleteTestDatabase();
 
   try {
@@ -3759,25 +3713,6 @@ test('importConversations handles null entry safely and tracks media-only, URI-o
     assert.equal(reconciled.mediaImported, 0);
     assert.deepStrictEqual(reconciled.touchedConversationIds, [uriConvId], 'URI-only upgrade to existing blob must touch conversation');
     assert.equal((await getMessages(uriConvId))[0].photos[0].uri, canonicalUri);
-
-    // Partial committed batch before later failure still records committed touchedConversationId
-    const sPartial = await openImportSession();
-    try {
-      await sPartial.addMessages({
-        id: 'partial_conv',
-        title: 'Partial',
-        participants: [{ name: 'Lan' }],
-        messages: [{ sender_name: 'Lan', content: 'committed', timestamp_ms: base }],
-      });
-      // Inject a failure on a second batch (invalid IDB key or thrown transaction)
-      sPartial.recordFailure({ id: 'partial_conv' }, new Error('later failure'));
-      sPartial.releaseConversation('partial_conv');
-      assert.deepStrictEqual(sPartial.summary.touchedConversationIds, ['partial_conv']);
-      assert.equal(sPartial.summary.failed, 1);
-      assert.equal((await getConversations()).find((c) => c.id === 'partial_conv')?.messageCount, 1);
-    } finally {
-      sPartial.close();
-    }
   } finally {
     await deleteTestDatabase();
   }

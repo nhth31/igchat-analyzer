@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Database,
@@ -96,16 +96,21 @@ export default function SettingsModal({
   const onUpdateSettingsRef = useRef(onUpdateSettings);
   onUpdateSettingsRef.current = onUpdateSettings;
 
-  const flushSliderCommit = () => {
+  const takePendingSlider = useCallback(() => {
     if (sliderTimerRef.current !== null) {
       clearTimeout(sliderTimerRef.current);
       sliderTimerRef.current = null;
     }
     const pending = pendingSliderRef.current;
-    if (!pending) return;
     pendingSliderRef.current = null;
+    return pending;
+  }, []);
+
+  const flushSliderCommit = useCallback(() => {
+    const pending = takePendingSlider();
+    if (!pending) return;
     onUpdateSettingsRef.current?.({ analysis: pending });
-  };
+  }, [takePendingSlider]);
 
   const scheduleSliderChange = (key, rawValue) => {
     const value = Number(rawValue);
@@ -128,7 +133,7 @@ export default function SettingsModal({
     }
   }, [analysis.maxResponseHours]);
 
-  useEffect(() => () => flushSliderCommit(), []);
+  useEffect(() => () => flushSliderCommit(), [flushSliderCommit]);
 
   useEffect(() => {
     setActiveTab(resolveTabId(initialTab));
@@ -179,9 +184,10 @@ export default function SettingsModal({
     const parsed = parseStopwordsInput(stopwordsDraft);
     const nextCustom = areStopwordsEqual(parsed, DEFAULT_STOPWORDS) ? null : parsed;
     if (!areStopwordsEqual(parsed, effectiveStopwords)) {
+      const pending = takePendingSlider();
       onUpdateSettings?.({
         analysis: {
-          ...analysis,
+          ...pending,
           customStopwords: nextCustom,
         },
       });
@@ -190,10 +196,11 @@ export default function SettingsModal({
   };
 
   const handleResetStopwords = () => {
+    const pending = takePendingSlider();
     setStopwordsDraft(DEFAULT_STOPWORDS.join(', '));
     onUpdateSettings?.({
       analysis: {
-        ...analysis,
+        ...pending,
         customStopwords: null,
       },
     });
@@ -441,11 +448,7 @@ export default function SettingsModal({
                     className="settings-reset-button"
                     disabled={isDefaultAnalysis && !pendingSliderRef.current}
                     onClick={() => {
-                      if (sliderTimerRef.current !== null) {
-                        clearTimeout(sliderTimerRef.current);
-                        sliderTimerRef.current = null;
-                      }
-                      pendingSliderRef.current = null;
+                      takePendingSlider();
                       setResetHourDraft(DEFAULT_ANALYSIS_SETTINGS.initiatorResetHour);
                       setMaxResponseDraft(DEFAULT_ANALYSIS_SETTINGS.maxResponseHours);
                       setStopwordsDraft(DEFAULT_STOPWORDS.join(', '));
@@ -528,14 +531,15 @@ export default function SettingsModal({
                     aria-checked={analysis.excludeReactions}
                     aria-labelledby="setting-exclude-reactions-label"
                     className={`settings-switch${analysis.excludeReactions ? ' is-checked' : ''}`}
-                    onClick={() =>
+                    onClick={() => {
+                      const pending = takePendingSlider();
                       onUpdateSettings?.({
                         analysis: {
-                          ...analysis,
+                          ...pending,
                           excludeReactions: !analysis.excludeReactions,
                         },
-                      })
-                    }
+                      });
+                    }}
                   >
                     <span className="settings-switch-thumb" aria-hidden="true" />
                   </button>

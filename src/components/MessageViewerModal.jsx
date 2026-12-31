@@ -455,7 +455,14 @@ export default function MessageViewerModal({
     const key = targetMsg?.id || `${targetMsg?.timestamp_ms}-${targetInitialIndex}`;
     setVisibleStart(window.start);
     setVisibleEnd(window.end);
-    setPendingScrollTarget({ messages: sortedMessages, index: targetInitialIndex, key });
+    setPendingScrollTarget((current) => (
+      current
+      && current.messages === sortedMessages
+      && current.index === targetInitialIndex
+      && current.key === key
+        ? current
+        : { messages: sortedMessages, index: targetInitialIndex, key }
+    ));
     if (targetMsg?.timestamp_ms) {
       setCurrentViewTimestamp(Number(targetMsg.timestamp_ms));
     }

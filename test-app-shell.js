@@ -1692,12 +1692,13 @@ async function loadWithHookHarness(relativePath, mocks = {}, loader = 'jsx') {
   const cleanups = [];
   let sIdx = 0; let rIdx = 0; let mIdx = 0; let cbIdx = 0; let eIdx = 0;
   const depsEqual = (a, b) => a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+  let stateUpdateCount = 0;
   const mockReact = {
     ...realReact,
     useState: (init) => {
       const i = sIdx++;
       if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
-      return [states[i], (v) => { states[i] = typeof v === 'function' ? v(states[i]) : v; }];
+      return [states[i], (v) => { stateUpdateCount += 1; states[i] = typeof v === 'function' ? v(states[i]) : v; }];
     },
     useRef: (init) => {
       const i = rIdx++;
@@ -1744,7 +1745,7 @@ async function loadWithHookHarness(relativePath, mocks = {}, loader = 'jsx') {
       cleanups[i] = undefined;
     }
   };
-  return { render, unmount, exports: loaded.exports };
+  return { render, unmount, getStateUpdateCount: () => stateUpdateCount };
 }
 
 function findElements(node, predicate, out = []) {
@@ -1771,6 +1772,7 @@ test('App skips rereading selected conversation A when import only touches B and
   ];
   const readCounts = { A: 0, B: 0 };
   const released = [];
+  let deferredGetConvs = null;
   let nextImportSummary = { conversationsImported: 1, conversationsUpdated: 0, messagesImported: 1, duplicates: 0, failed: 0, errors: [], touchedConversationIds: ['B'] };
 
   const harness = await loadWithHookHarness('./src/App.jsx', {
@@ -1799,7 +1801,7 @@ test('App skips rereading selected conversation A when import only touches B and
     },
     './services/db.js': {
       __esModule: true,
-      getConversations: async () => convList.map((c) => ({ ...c, participants: c.participants.map((p) => ({ ...p })) })),
+      getConversations: async () => (deferredGetConvs ? deferredGetConvs() : convList.map((c) => ({ ...c, participants: c.participants.map((p) => ({ ...p })) }))),
       getMessages: async (id) => {
         readCounts[id] = (readCounts[id] || 0) + 1;
         return [{ sender_name: 'Lan', content: `${id}-${readCounts[id]}`, timestamp_ms: readCounts[id] }];
@@ -1863,6 +1865,23 @@ test('App skips rereading selected conversation A when import only touches B and
   await flush();
   p = render();
   assert.equal(readCounts.A, 3, 'null touchedConversationIds must conservatively re-read A');
+
+  // Selecting B right before reloadConversations resolves must NOT revert back to A
+  let resolveConvs;
+  nextImportSummary = { conversationsImported: 0, conversationsUpdated: 1, messagesImported: 1, duplicates: 0, failed: 0, errors: [], touchedConversationIds: ['A'] };
+  deferredGetConvs = () => new Promise((resolve) => { resolveConvs = resolve; });
+  const importPromise = p.handleImport({ name: 'a-race.zip' });
+  await flush();
+  p.setSelectedId('B');
+  resolveConvs(convList.map((c) => ({ ...c, participants: c.participants.map((part) => ({ ...part })) })));
+  await importPromise;
+  await flush();
+  p = render();
+  await flush();
+  p = render();
+  assert.equal(p.selectedId, 'B', 'clicking B while import reload is in flight must not revert to A');
+  assert.equal(readCounts.A, 3, 'switching to B before reload resolves must not bump A read');
+  assert.equal(readCounts.B, 1, 'selected B must load once');
   harness.unmount();
 });
 
@@ -1940,25 +1959,37 @@ test('SettingsModal coalesces rapid analysis slider drags into a single commit o
     assert.equal(commits.length, 3);
     assert.equal(settingsState.analysis.initiatorResetHour, 6);
 
+    // Toggling a sibling analysis control while a slider drag is pending merges both in one commit
+    tree = render();
+    findById(tree, 'setting-analysis-max-response').props.onChange({ target: { value: '22' } });
+    tree = render();
+    assert.equal(timers.size, 1);
+    const excludeSwitch = findElements(tree, (el) => el.props?.role === 'switch' && el.props?.['aria-labelledby'] === 'setting-exclude-reactions-label')[0];
+    excludeSwitch.props.onClick();
+    assert.equal(timers.size, 0, 'sibling analysis control must cancel pending slider timer');
+    assert.equal(commits.length, 4, 'sibling toggle with pending slider must send a single merged commit');
+    assert.equal(commits[3].analysis.maxResponseHours, 22);
+    assert.equal(commits[3].analysis.excludeReactions, false);
+
     // Reset while a change is pending cancels deferred timer and resets cleanly
     tree = render();
     maxSlider = findById(tree, 'setting-analysis-max-response');
-    maxSlider.props.onChange({ target: { value: '30' } });
+    maxSlider.props.onChange({ target: { value: '24' } });
     tree = render();
     assert.equal(timers.size, 1);
     const resetBtn = findElements(tree, (el) => el.props?.className === 'settings-reset-button')[0];
     resetBtn.props.onClick();
     assert.equal(timers.size, 0, 'reset must cancel pending slider timer');
-    assert.equal(commits.length, 4);
+    assert.equal(commits.length, 5);
     assert.deepStrictEqual(settingsState.analysis, settingsMod.DEFAULT_ANALYSIS_SETTINGS);
 
     // Unmount flushes pending slider value
     tree = render();
     findById(tree, 'setting-analysis-max-response').props.onChange({ target: { value: '12' } });
     tree = render();
-    assert.equal(commits.length, 4);
+    assert.equal(commits.length, 5);
     harness.unmount();
-    assert.equal(commits.length, 5, 'unmount must flush pending slider draft');
+    assert.equal(commits.length, 6, 'unmount must flush pending slider draft');
     assert.equal(settingsState.analysis.maxResponseHours, 12);
   } finally {
     globalThis.setTimeout = prevSetTimeout;
@@ -1984,10 +2015,8 @@ test('DayMediaModal coalesces 240-media batch snapshots, stabilizes lightbox URL
   const flush = () => new Promise((r) => setImmediate(r));
   let pendingReads = [];
   const readSizes = [];
-  const readCalls = [];
   const getMediaMany = (_convId, batch) => new Promise((resolve) => {
     readSizes.push(batch.length);
-    readCalls.push([...batch]);
     pendingReads.push({ batch, resolve });
   });
 
@@ -2073,7 +2102,6 @@ test('DayMediaModal coalesces 240-media batch snapshots, stabilizes lightbox URL
 
     // Switching conversation cancels unresolved batch so stale result does not publish
     pendingReads = [];
-    readCalls.length = 0;
     const conv2Day = {
       dayKey: '2025-05-02',
       dateLabel: '02/05',
@@ -2092,9 +2120,8 @@ test('DayMediaModal coalesces 240-media batch snapshots, stabilizes lightbox URL
     tree = harness.render({ day: conv2Day, conversation: { id: 'c3' }, onClose() {} });
     assert.equal(countLoadedBlobs(tree), 1);
 
-    // Unmount cancels in-flight read and cleans up lightbox URL
+    // Duplicate media paths across batches are read only once while all display items remain rendered
     pendingReads = [];
-    readCalls.length = 0;
     const dupItems = [
       ...Array.from({ length: 12 }, (_, i) => ({ id: `d-${i}`, path: i === 0 ? 'shared.jpg' : `u-${i}.jpg`, name: `${i}.jpg`, kind: 'image', senderName: 'Lan', timestamp: 1700000000000 + i })),
       { id: 'd-12', path: 'shared.jpg', name: 'dup.jpg', kind: 'image', senderName: 'Lan', timestamp: 1700000000020 },
@@ -2112,7 +2139,40 @@ test('DayMediaModal coalesces 240-media batch snapshots, stabilizes lightbox URL
     assert.equal(allRequestedPaths.filter((p) => p === 'shared.jpg').length, 1, 'duplicate media paths should be read only once');
     assert.equal(getDayItemElements(tree).length, 13, 'all duplicate display items remain rendered');
     assert.equal(countLoadedBlobs(tree), 13, 'both duplicate items receive the loaded blob');
+
+    // Unmount revokes an open lightbox URL and ignores an in-flight batch resolving afterward
+    pendingReads = [];
+    const unmountDay = {
+      dayKey: '2025-05-04',
+      dateLabel: '04/05',
+      mediaList: Array.from({ length: 24 }, (_, i) => ({
+        id: `u-${i}`,
+        path: `unmount-${i}.jpg`,
+        name: `u-${i}.jpg`,
+        kind: 'image',
+        senderName: 'Lan',
+        timestamp: 1700000000000 + i,
+      })),
+    };
+    tree = harness.render({ day: unmountDay, conversation: { id: 'c5' }, onClose() {} });
+    const firstBatch = pendingReads.shift();
+    firstBatch.resolve(new Map(firstBatch.batch.map((p) => [p, new Blob([p])])));
+    await flush();
+    tree = harness.render({ day: unmountDay, conversation: { id: 'c5' }, onClose() {} });
+    getDayItemElements(tree)[0].props.onOpenLightbox('u-0');
+    tree = harness.render({ day: unmountDay, conversation: { id: 'c5' }, onClose() {} });
+    tree = harness.render({ day: unmountDay, conversation: { id: 'c5' }, onClose() {} });
+    const openBeforeUnmount = getLightboxImg(tree)?.props.src || '';
+    assert.ok(openBeforeUnmount, 'lightbox open before unmount');
+    assert.equal(pendingReads.length, 1, 'second batch still in flight');
+    const secondBatch = pendingReads.shift();
+    const revokedBefore = revoked.filter((u) => u === openBeforeUnmount).length;
     harness.unmount();
+    assert.equal(revoked.filter((u) => u === openBeforeUnmount).length, revokedBefore + 1, 'unmount must revoke open lightbox URL exactly once');
+    const updatesAtUnmount = harness.getStateUpdateCount();
+    secondBatch.resolve(new Map(secondBatch.batch.map((p) => [p, new Blob([p])])));
+    await flush();
+    assert.equal(harness.getStateUpdateCount(), updatesAtUnmount, 'in-flight read resolved after unmount must not update state');
   } finally {
     URL.createObjectURL = prevCreate;
     URL.revokeObjectURL = prevRevoke;

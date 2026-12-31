@@ -490,15 +490,18 @@ export default function App() {
     setMessagesVersion((version) => version + 1);
   }, []);
 
+  const handleSelectConversation = useCallback((id) => {
+    selectedIdRef.current = id;
+    setSelectedId(id);
+  }, []);
+
   const reloadConversations = async (touchedIds = null) => {
     const saved = await getConversations();
+    const validIds = new Set(saved.map((conversation) => conversation.id));
     setConversations((prev) => mergeStableConversations(prev, saved));
+    setSelectedId((latest) => (latest && validIds.has(latest) ? latest : saved[0]?.id || null));
     const current = selectedIdRef.current;
-    const nextSelected = current && saved.some((conversation) => conversation.id === current)
-      ? current
-      : saved[0]?.id || null;
-    setSelectedId(nextSelected);
-    if (nextSelected && nextSelected === current && (touchedIds === null || touchedIds.includes(nextSelected))) {
+    if (current && validIds.has(current) && (touchedIds === null || touchedIds.includes(current))) {
       setMessagesVersion((version) => version + 1);
     }
   };
@@ -662,7 +665,7 @@ export default function App() {
         selectedId={selectedId}
         query={query}
         setQuery={setQuery}
-        setSelectedId={setSelectedId}
+        setSelectedId={handleSelectConversation}
         setViewerRequest={setViewerRequest}
         setCurrentView={setCurrentView}
         sidebarOpen={sidebarOpen}
