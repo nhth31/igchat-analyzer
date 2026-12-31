@@ -3279,6 +3279,7 @@ test('system message detection anchors full notices without dropping ordinary se
   const reactionParityCases = [
     ['Reacted ❤️ to your message', true],
     ['Reacted ❤️ to your message.', true],
+    ['Reacted ❤️ to your me\u017f\u017fage.', true],
     ['Reacted ❤️to your message', true],
     ['Reacted to your message', true],
     ['Đã bày tỏ cảm xúc ❤️ về tin nhắn của bạn.', true],

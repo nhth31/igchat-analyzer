@@ -182,10 +182,19 @@ test('Dual-run Parity & Benchmark: All 4 Modules (JS vs Rust WASM)', async () =>
   assert.deepStrictEqual(analyzeVocabularyWasm(complexUnicodeMsgs), analyzeVocabularyJs(complexUnicodeMsgs), 'Complex ZWJ/tag/VS16 parity');
   assert.deepStrictEqual(analyzeVocabularyJs(complexUnicodeMsgs).topWords, [{ term: 'text', count: 1 }]);
 
-  const trailingVsMsgs = [{ content: '👍🏻\uFE0F 1️⃣\uFE0F 🇻🇳\uFE0F 🏴󠁧󠁢󠁥󠁮󠁧󠁿\uFE0F 👨‍👩‍👧‍👦\uFE0F ❤️\uFE0F 🏻\uFE0F' }];
+  const trailingVsMsgs = [{ content: '👍🏻\uFE0F 1️⃣\uFE0F 🇻🇳\uFE0F 🏴󠁧󠁢󠁥󠁮󠁧󠁿\uFE0F 👨‍👩‍👧‍👦\uFE0F ❤️\uFE0F 🏻\uFE0F ⭐️\uFE0F ❤\uFE0E\uFE0F ✨\uFE0F\uFE0F' }];
   assert.deepStrictEqual(analyzeVocabularyWasm(trailingVsMsgs), analyzeVocabularyJs(trailingVsMsgs), 'Trailing VS16 multi-codepoint emoji parity');
   assert.deepStrictEqual(analyzeVocabularyWasm(trailingVsMsgs).topWords, [], 'Trailing VS16 must not leave U+FE0F word in WASM');
   assert.deepStrictEqual(analyzeVocabularyJs(trailingVsMsgs).topWords, [], 'Trailing VS16 must not leave U+FE0F word in JS');
+
+  // Collation-equal heart variants (localeCompare('vi') === 0) must sort deterministically regardless of input order
+  const heartTieA = [{ content: '\u2764\uFE0E\uFE0F \u2764\uFE0F\uFE0F' }];
+  const heartTieB = [{ content: '\u2764\uFE0F\uFE0F \u2764\uFE0E\uFE0F' }];
+  const expectedHeartOrder = ['\u2764\uFE0E\uFE0F', '\u2764\uFE0F\uFE0F'];
+  for (const [label, msgs] of [['FE0E first', heartTieA], ['FE0F first', heartTieB]]) {
+    assert.deepStrictEqual(analyzeVocabularyJs(msgs).topEmojis.map((e) => e.term), expectedHeartOrder, `JS heart tie order (${label})`);
+    assert.deepStrictEqual(analyzeVocabularyWasm(msgs).topEmojis.map((e) => e.term), expectedHeartOrder, `WASM heart tie order (${label})`);
+  }
 
   const sigmaMsgs = [
     { sender_name: 'A', content: 'ΟΣ', timestamp_ms: ts(8, 10, 0) },

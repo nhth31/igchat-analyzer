@@ -63,7 +63,7 @@ fn get_system_pattern_set() -> &'static RegexSet {
 
 fn get_emoji_regex() -> &'static Regex {
     EMOJI_REGEX.get_or_init(|| {
-        Regex::new(r"(?:[#*0-9]\u{FE0F}?\u{20E3}|\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:[\u{E0020}-\u{E007E}]+\u{E007F}|\p{Emoji_Modifier}|\u{FE0F}|\u{FE0E})?(?:\u{200D}\p{Extended_Pictographic}(?:[\u{E0020}-\u{E007E}]+\u{E007F}|\p{Emoji_Modifier}|\u{FE0F}|\u{FE0E})?)*|\p{Emoji_Modifier})[\u{FE0F}\u{FE0E}]?").unwrap()
+        Regex::new(r"(?:[#*0-9]\u{FE0F}?\u{20E3}|\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:[\u{E0020}-\u{E007E}]+\u{E007F}|\p{Emoji_Modifier}|\u{FE0F}|\u{FE0E})?(?:\u{200D}\p{Extended_Pictographic}(?:[\u{E0020}-\u{E007E}]+\u{E007F}|\p{Emoji_Modifier}|\u{FE0F}|\u{FE0E})?)*|\p{Emoji_Modifier})[\u{FE0F}\u{FE0E}]*").unwrap()
     })
 }
 
@@ -415,11 +415,11 @@ mod tests {
         assert!(res.top_emojis.contains(&TermCount { term: "❤️".to_string(), count: 1 }));
 
         let trailing_vs = vec![RawMessageInput {
-            content: Some("👍🏻\u{FE0F} 1️⃣\u{FE0F} 🇻🇳\u{FE0F} 🏴󠁧󠁢󠁥󠁮󠁧󠁿\u{FE0F} 👨‍👩‍👧‍👦\u{FE0F} ❤️\u{FE0F} 🏻\u{FE0F}".to_string()),
+            content: Some("👍🏻\u{FE0F} 1️⃣\u{FE0F} 🇻🇳\u{FE0F} 🏴󠁧󠁢󠁥󠁮󠁧󠁿\u{FE0F} 👨‍👩‍👧‍👦\u{FE0F} ❤️\u{FE0F} 🏻\u{FE0F} ⭐️\u{FE0F} ❤\u{FE0E}\u{FE0F} ✨\u{FE0F}\u{FE0F}".to_string()),
         }];
         let vs_res = analyze_vocabulary(&trailing_vs);
         assert!(vs_res.top_words.is_empty(), "got unexpected words: {:?}", vs_res.top_words);
-        assert_eq!(vs_res.top_emojis.len(), 7);
+        assert_eq!(vs_res.top_emojis.len(), 10);
     }
 
     #[test]

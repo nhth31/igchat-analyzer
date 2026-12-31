@@ -1,9 +1,9 @@
 const REACTION_PATTERNS = [
-  /^Reacted\s+.*to your message\.?$/i,
-  /^Đã bày tỏ cảm xúc\s+.*về tin nhắn của bạn\.?$/i,
-  /^Đã phản ứng\s+.*với tin nhắn của bạn\.?$/i,
-  /^Liked a message\.?$/i,
-  /^Đã thích một tin nhắn\.?$/i,
+  /^Reacted\s+.*to your message\.?$/iu,
+  /^Đã bày tỏ cảm xúc\s+.*về tin nhắn của bạn\.?$/iu,
+  /^Đã phản ứng\s+.*với tin nhắn của bạn\.?$/iu,
+  /^Liked a message\.?$/iu,
+  /^Đã thích một tin nhắn\.?$/iu,
 ];
 
 const DAY_MS = 24 * 60 * 60 * 1000;

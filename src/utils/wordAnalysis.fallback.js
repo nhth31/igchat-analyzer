@@ -24,7 +24,7 @@ const STOPWORDS = new Set(DEFAULT_STOPWORDS);
 const WORD_PATTERN = /[\p{L}\p{M}\p{N}]+/gu;
 // Consume trailing VS16/VS15 so emoji-regex cannot leave U+FE0F behind as a word token (keep base flags, no 'u').
 const BASE_EMOJI_PATTERN = emojiRegex();
-const EMOJI_PATTERN = new RegExp(`(?:${BASE_EMOJI_PATTERN.source})[\\uFE0F\\uFE0E]?`, BASE_EMOJI_PATTERN.flags);
+const EMOJI_PATTERN = new RegExp(`(?:${BASE_EMOJI_PATTERN.source})[\\uFE0F\\uFE0E]*`, BASE_EMOJI_PATTERN.flags);
 const TOP_LIMIT = 20;
 
 export function isSystemMessageTextJs(text) {
@@ -32,10 +32,18 @@ export function isSystemMessageTextJs(text) {
   return SYSTEM_PATTERNS.some((pattern) => pattern.test(text.trim()));
 }
 
+export function byCountThenTerm(left, right) {
+  return (
+    right.count - left.count
+    || left.term.localeCompare(right.term, 'vi')
+    || (left.term < right.term ? -1 : left.term > right.term ? 1 : 0)
+  );
+}
+
 function sortedTerms(counts) {
   return [...counts.entries()]
     .map(([term, count]) => ({ term, count }))
-    .sort((left, right) => right.count - left.count || left.term.localeCompare(right.term, 'vi'))
+    .sort(byCountThenTerm)
     .slice(0, TOP_LIMIT);
 }
 
