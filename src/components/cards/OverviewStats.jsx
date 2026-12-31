@@ -101,9 +101,9 @@ export default function OverviewStats({ stats, participants = [], analysisSettin
       {!!participantNames.length && (
         <div className="participant-cards" aria-label={t('overview.participantsAria')}>
           {participantNames.map((name, index) => {
-            const pStat = stats?.participantStats?.[name];
+            const pStat = stats?.participantStats && Object.hasOwn(stats.participantStats, name) ? stats.participantStats[name] : undefined;
             const count = pStat ? pStat.messageCount : 0;
-            const ratio = pStat ? pStat.messageRatio : (stats?.messageRatio?.[name] || 0);
+            const ratio = pStat ? pStat.messageRatio : (stats?.messageRatio && Object.hasOwn(stats.messageRatio, name) ? stats.messageRatio[name] : 0);
             const respMinutes = pStat?.avgResponseMinutes;
             const isFastest = stats?.fastestResponder === name;
             const initiatorCount = pStat?.initiatorCount ?? 0;

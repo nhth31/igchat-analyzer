@@ -6,6 +6,7 @@ import {
   PICKER_WINDOW_SIZE,
   aggregateTimelineBuckets,
   defaultTimelineGranularity,
+  getSenderCount,
 } from '../../utils/timelineBuckets.js';
 
 const COLORS = ['#4e8f73', '#d97746', '#8a9e70', '#b56b76'];
@@ -46,7 +47,7 @@ function TimelineTooltip({ active, payload, label, participants, mode, granulari
         {participants.map((name, index) => (
           <span key={name}>
             <i style={{ backgroundColor: COLORS[index % COLORS.length] }} />
-            {name}: {formatNumber(item?.[name] || 0)}
+            {name}: {formatNumber(getSenderCount(item, name))}
           </span>
         ))}
       </div>
@@ -212,7 +213,15 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
                     <YAxis allowDecimals={false} axisLine={false} tickLine={false} tick={{ fill: tickFill, fontSize: 10 }} width={35} />
                     {!isTouchView && <Tooltip content={<TimelineTooltip participants={participants} mode={mode} granularity={granularity} t={t} formatNumber={formatNumber} />} cursor={{ fill: cursorFill }} />}
                     {participants.map((name, index) => (
-                      <Bar key={name} dataKey={name} stackId="daily" fill={COLORS[index % COLORS.length]} radius={index === participants.length - 1 ? [2, 2, 0, 0] : 0} maxBarSize={28} />
+                      <Bar
+                        key={name}
+                        dataKey={(row) => getSenderCount(row, name)}
+                        name={name}
+                        stackId="daily"
+                        fill={COLORS[index % COLORS.length]}
+                        radius={index === participants.length - 1 ? [2, 2, 0, 0] : 0}
+                        maxBarSize={28}
+                      />
                     ))}
                   </BarChart>
                 ) : (
@@ -262,7 +271,7 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
                   {participants.map((name, index) => (
                     <span key={name}>
                       <i style={{ backgroundColor: COLORS[index % COLORS.length] }} />
-                      {name}: {formatNumber(selectedDay[name] || 0)}
+                      {name}: {formatNumber(getSenderCount(selectedDay, name))}
                     </span>
                   ))}
                 </div>

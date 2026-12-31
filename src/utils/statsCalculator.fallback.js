@@ -41,6 +41,15 @@ function emptyHours() {
   return { nightOwl: 0, earlyBird: 0, afternoon: 0, evening: 0 };
 }
 
+function setOwn(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function getHourBucket(hour) {
   if (hour < 6) return 'nightOwl';
   if (hour < 12) return 'earlyBird';
@@ -87,7 +96,7 @@ export function calculateConversationStats(messages = [], participants = [], opt
       .filter(Boolean),
   );
   const hourlyDistribution = {};
-  for (const name of participantNames) hourlyDistribution[name] = emptyHours();
+  for (const name of participantNames) setOwn(hourlyDistribution, name, emptyHours());
 
   const days = new Map();
   const participantResponseTimes = new Map();
@@ -112,7 +121,7 @@ export function calculateConversationStats(messages = [], participants = [], opt
       : 'unknown';
     participantNames.add(sender);
     senderCounts.set(sender, (senderCounts.get(sender) || 0) + 1);
-    if (!hourlyDistribution[sender]) hourlyDistribution[sender] = emptyHours();
+    if (!Object.hasOwn(hourlyDistribution, sender)) setOwn(hourlyDistribution, sender, emptyHours());
 
     const date = new Date(timestamp);
     hourlyDistribution[sender][getHourBucket(date.getHours())] += 1;
@@ -125,11 +134,13 @@ export function calculateConversationStats(messages = [], participants = [], opt
         shortDate: `${key.slice(8, 10)}/${key.slice(5, 7)}`,
         daily: 0,
         cumulative: 0,
+        bySender: {},
       });
     }
     const day = days.get(key);
     day.daily += 1;
-    day[sender] = (day[sender] || 0) + 1;
+    const prevCount = Object.hasOwn(day.bySender, sender) ? day.bySender[sender] : 0;
+    setOwn(day.bySender, sender, prevCount + 1);
 
     // Thời gian phản hồi: chỉ tính khi đổi người nhắn, trong khoảng 0s - maxResponseHours tiếng
     if (previousMessage && sender !== previousMessage.sender) {
@@ -219,7 +230,7 @@ export function calculateConversationStats(messages = [], participants = [], opt
     const count = senderCounts.get(name) || 0;
     const percentage = totalMessages ? (count / totalMessages) * 100 : 0;
     const ratio = Math.round(percentage * 10) / 10;
-    messageRatio[name] = ratio;
+    setOwn(messageRatio, name, ratio);
 
     const resp = participantResponseTimes.get(name);
     const words = participantWords.get(name) || 0;
@@ -227,10 +238,10 @@ export function calculateConversationStats(messages = [], participants = [], opt
     const initCount = initiatorCounts.get(name) || 0;
     const initRatio = totalInitiations ? Math.round((initCount / totalInitiations) * 1000) / 10 : 0;
 
-    initiatorStats.byParticipant[name] = {
+    setOwn(initiatorStats.byParticipant, name, {
       count: initCount,
       ratio: initRatio,
-    };
+    });
 
     if (initCount > maxInitiations) {
       maxInitiations = initCount;
@@ -240,7 +251,7 @@ export function calculateConversationStats(messages = [], participants = [], opt
       isInitiatorTie = true;
     }
 
-    participantStats[name] = {
+    setOwn(participantStats, name, {
       messageCount: count,
       messageRatio: ratio,
       avgResponseMinutes: resp && resp.count ? Math.round((resp.totalMs / resp.count / 60_000) * 10) / 10 : null,
@@ -249,7 +260,7 @@ export function calculateConversationStats(messages = [], participants = [], opt
       initiatorRatio: initRatio,
       totalWords: words,
       avgWordsPerMessage: textCount ? Math.round((words / textCount) * 10) / 10 : 0,
-    };
+    });
   }
 
   if (!isInitiatorTie && topInitiatorCandidate) {
@@ -298,16 +309,18 @@ export function calculateConversationStats(messages = [], participants = [], opt
           runningCumulative = existing.cumulative;
           continuousDays.push(existing);
         } else {
+          const bySender = {};
+          for (const name of participantNames) {
+            setOwn(bySender, name, 0);
+          }
           const zeroDay = {
             key,
             date: formatDate(key),
             shortDate: `${d}/${m}`,
             daily: 0,
             cumulative: runningCumulative,
+            bySender,
           };
-          for (const name of participantNames) {
-            zeroDay[name] = 0;
-          }
           continuousDays.push(zeroDay);
         }
 

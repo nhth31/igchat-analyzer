@@ -206,6 +206,7 @@ test('analyzer.worker processes ANALYZE_ALL and SEARCH payloads with WASM/JS par
     const expectedVocabulary = analyzeVocabulary(packedMsgs);
     assert.equal(posted[6].result.stats.totalMessages, expectedStats.totalMessages);
     assert.deepEqual(posted[6].result.stats.messageRatio, expectedStats.messageRatio);
+    assert.deepEqual(posted[6].result.stats.timelineDaily, expectedStats.timelineDaily);
     assert.deepEqual(posted[6].result.vocabulary.topWords, expectedVocabulary.topWords);
     assert.deepEqual(posted[6].result.vocabulary.topEmojis, expectedVocabulary.topEmojis);
 
@@ -723,8 +724,7 @@ test('TimelineCard defaults multi-year data to monthly buckets and offers granul
       shortDate: `${d}/${m}`,
       daily: 2,
       cumulative: (i + 1) * 2,
-      A: 1,
-      B: 1,
+      bySender: { A: 1, B: 1 },
     };
   });
 
@@ -739,6 +739,58 @@ test('TimelineCard defaults multi-year data to monthly buckets and offers granul
   // 800 days spans ~27 months (far fewer than 800 daily buttons!)
   const pickerButtons = markup.match(/class="timeline-day-picker"[\s\S]*?<\/div>/)?.[0]?.match(/<button /g) || [];
   assert.ok(pickerButtons.length >= 26 && pickerButtons.length <= 28, `Expected ~27 monthly buttons, got ${pickerButtons.length}`);
+});
+
+test('TimelineCard reads sender counts via bySender function dataKey for special names and mobile summary', async () => {
+  const source = await readFile(new URL('./src/components/cards/TimelineCard.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const capturedBars = [];
+  let capturedTooltipContent = null;
+  const Stub = ({ children }) => createElement('div', null, children);
+  const mocks = {
+    recharts: {
+      __esModule: true,
+      Area: Stub,
+      AreaChart: Stub,
+      Bar: (props) => { capturedBars.push(props); return null; },
+      BarChart: Stub,
+      CartesianGrid: Stub,
+      ResponsiveContainer: Stub,
+      Tooltip: (props) => { capturedTooltipContent = props.content; return null; },
+      XAxis: Stub,
+      YAxis: Stub,
+    },
+    '../../hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
+    '../../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false, useIsCoarsePointer: () => false },
+    '../../utils/timelineBuckets.js': await import('./src/utils/timelineBuckets.js'),
+  };
+  new Function('require', 'module', 'exports', code)((id) => mocks[id] || nodeRequire(id), loaded, loaded.exports);
+  const TimelineCard = loaded.exports.default;
+
+  const special = ['daily', 'key', 'bySender', 'a.b[0]', '__proto__'];
+  const bySender = {};
+  for (const name of special) {
+    Object.defineProperty(bySender, name, { value: 2, enumerable: true, writable: true, configurable: true });
+  }
+  const row = { key: '2026-03-08', date: '08/03/2026', shortDate: '08/03', daily: 10, cumulative: 10, bySender };
+  renderToStaticMarkup(createElement(TimelineCard, { data: [row], participants: special, onSelectDate: () => {} }));
+
+  assert.equal(capturedBars.length, special.length);
+  for (let i = 0; i < special.length; i++) {
+    assert.equal(typeof capturedBars[i].dataKey, 'function', `Expected function dataKey for ${special[i]}`);
+    assert.equal(capturedBars[i].name, special[i]);
+    assert.equal(capturedBars[i].dataKey(row), 2);
+  }
+  assert.ok(capturedTooltipContent);
+  const tooltipMarkup = renderToStaticMarkup(createElement(capturedTooltipContent.type, {
+    ...capturedTooltipContent.props,
+    active: true,
+    payload: [{ payload: row }],
+  }));
+  assert.match(tooltipMarkup, /a\.b\[0\]: 2/);
+  assert.match(tooltipMarkup, /__proto__: 2/);
 });
 
 test('I18nProvider renders English UI across SettingsModal and UploadZone when language is set to en', async () => {
