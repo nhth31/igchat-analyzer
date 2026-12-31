@@ -480,7 +480,6 @@ test('SettingsModal renders tabbed sections for appearance, analysis, privacy, a
     theme: 'dark',
     onThemeChange: () => {},
     storageInfo: { usage: 2048, quota: 1048576, persisted: true },
-    hasConversations: true,
     onClearAll: () => {},
     onClose: () => {},
   };
@@ -795,4 +794,288 @@ test('I18nProvider renders English UI across SettingsModal and UploadZone when l
   assert.match(enMarkup, />Storage<\/span>/);
   assert.match(enMarkup, /Display language/);
   assert.match(enMarkup, /id="setting-language-en"[^>]*aria-pressed="true"/);
+});
+
+test('SettingsModal allows Clear All when empty and disables it while busy', async () => {
+  const source = await readFile(new URL('./src/components/SettingsModal.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const Icon = () => createElement('svg', { 'aria-hidden': true });
+  const mockedIcons = new Proxy({ __esModule: true }, {
+    get(target, prop) {
+      return prop in target ? target[prop] : Icon;
+    },
+  });
+  const mocks = {
+    '../hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
+    '../hooks/useModalFocus.js': { __esModule: true, useModalFocus: () => {} },
+    '../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false, useIsCoarsePointer: () => false },
+    '../hooks/useSwipeDismiss.js': { __esModule: true, useSwipeDismiss: () => ({ handlers: {}, dragStyle: undefined, isDragging: false }) },
+    '../utils/settings.js': await import('./src/utils/settings.js'),
+    'lucide-react': mockedIcons,
+  };
+  new Function('require', 'module', 'exports', code)((id) => mocks[id] || nodeRequire(id), loaded, loaded.exports);
+  const SettingsModal = loaded.exports.default;
+
+  const emptyMarkup = renderToStaticMarkup(createElement(SettingsModal, {
+    settings: { language: 'vi', allowExternalMediaPreview: false, mediaSizes: { gif: 280, sticker: 48, image: 320, video: 360 } },
+    initialTab: 'storage',
+    busy: false,
+    onUpdateSettings: () => {},
+    theme: 'dark',
+    onThemeChange: () => {},
+    onClearAll: () => {},
+    onClose: () => {},
+  }));
+  assert.match(emptyMarkup, /class="settings-clear-button"/);
+  assert.doesNotMatch(emptyMarkup, /class="settings-clear-button"[^>]*disabled=""/);
+
+  const busyMarkup = renderToStaticMarkup(createElement(SettingsModal, {
+    settings: { language: 'vi', allowExternalMediaPreview: false, mediaSizes: { gif: 280, sticker: 48, image: 320, video: 360 } },
+    initialTab: 'storage',
+    busy: true,
+    onUpdateSettings: () => {},
+    theme: 'dark',
+    onThemeChange: () => {},
+    onClearAll: () => {},
+    onClose: () => {},
+  }));
+  assert.match(busyMarkup, /<button[^>]*class="settings-clear-button"[^>]*disabled=""/);
+});
+
+test('Sidebar disables clear-all button while busy', async () => {
+  const source = await readFile(new URL('./src/components/Sidebar.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const Icon = () => createElement('svg', { 'aria-hidden': true });
+  const mockedIcons = new Proxy({ __esModule: true }, {
+    get(target, prop) {
+      return prop in target ? target[prop] : Icon;
+    },
+  });
+  const mocks = {
+    '../utils/settings.js': await import('./src/utils/settings.js'),
+    '../utils/i18n.js': await import('./src/utils/i18n.js'),
+    '../hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
+    '../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => false, useIsCoarsePointer: () => false },
+    '../hooks/useSwipeDismiss.js': { __esModule: true, useSwipeDismiss: () => ({ handlers: {}, dragStyle: undefined, isDragging: false }) },
+    'lucide-react': mockedIcons,
+  };
+  new Function('require', 'module', 'exports', code)((id) => mocks[id] || nodeRequire(id), loaded, loaded.exports);
+  const Sidebar = loaded.exports.default;
+
+  const busyMarkup = renderToStaticMarkup(createElement(Sidebar, {
+    conversations: [{ id: 'c1', title: 'Chat 1', participants: [{ name: 'A' }], messageCount: 1, lastTimestamp: 1000 }],
+    selectedId: 'c1',
+    query: '',
+    onQueryChange: () => {},
+    onSelect: () => {},
+    onClose: () => {},
+    open: true,
+    busy: true,
+    onClearAll: () => {},
+  }));
+  assert.match(busyMarkup, /<button[^>]*class="sidebar-clear-button"[^>]*disabled=""/);
+});
+
+test('App write handlers serialize import, sample, delete, and clear operations synchronously', async () => {
+  const source = await readFile(new URL('./src/App.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const realReact = nodeRequire('react');
+
+  const refs = [];
+  const states = [];
+  let refIdx = 0;
+  let stateIdx = 0;
+  const mockReact = {
+    ...realReact,
+    useRef(init) {
+      const i = refIdx++;
+      if (!(i in refs)) refs[i] = { current: init };
+      return refs[i];
+    },
+    useState(init) {
+      const i = stateIdx++;
+      if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+      const setState = (val) => {
+        states[i] = typeof val === 'function' ? val(states[i]) : val;
+      };
+      return [states[i], setState];
+    },
+    useEffect() {},
+    useMemo(fn) { return fn(); },
+    useCallback(fn) { return fn; },
+  };
+
+  let resolveImport;
+  let importCalls = 0;
+  let deleteCalls = 0;
+  let clearCalls = 0;
+  let sampleCalls = 0;
+  const mockDb = {
+    __esModule: true,
+    getConversations: async () => [{ id: 'c1', title: 'C1', participants: [{ name: 'A' }], messageCount: 1, lastTimestamp: 1 }],
+    getMessages: async () => [],
+    deleteConversation: async () => { deleteCalls += 1; return { messages: 1, media: 0 }; },
+    clearAllData: async () => { clearCalls += 1; },
+    getStorageInfo: async () => null,
+    requestPersistentStorage: async () => false,
+    importConversations: async () => { sampleCalls += 1; return { conversationsImported: 1, messagesImported: 1, failed: 0, errors: [] }; },
+  };
+  const mocks = {
+    react: mockReact,
+    './components/Navbar.jsx': () => null,
+    './components/Sidebar.jsx': () => null,
+    './components/UploadZone.jsx': () => null,
+    './components/MobileBottomNav.jsx': () => null,
+    './components/MessageViewerModal.jsx': () => null,
+    './components/SettingsModal.jsx': () => null,
+    './components/ErrorBoundary.jsx': ({ children }) => children,
+    './components/cards/OverviewStats.jsx': () => null,
+    './components/cards/TimelineCard.jsx': () => null,
+    './components/cards/HabitTimeCard.jsx': () => null,
+    './components/cards/TopWordsCard.jsx': () => null,
+    './components/cards/MemoriesCalendarView.jsx': () => null,
+    './services/db.js': mockDb,
+    './services/analyzerClient.js': { __esModule: true, releaseSearchSession: () => {} },
+    './utils/importFlow.js': {
+      __esModule: true,
+      importMetaZip: () => {
+        importCalls += 1;
+        return new Promise((resolve) => { resolveImport = resolve; });
+      },
+    },
+    './utils/sampleDataset.js': { __esModule: true, createSampleDataset: () => ({ conversations: [], media: [], errors: [] }) },
+    './utils/settings.js': {
+      __esModule: true,
+      applyLanguage: () => 'vi',
+      applyMediaSizeSettings: () => {},
+      applyTheme: (theme) => theme || 'dark',
+      loadAppSettings: () => ({ language: 'vi', allowExternalMediaPreview: false, mediaSizes: { gif: 280, sticker: 24, image: 320, video: 360 } }),
+      readCurrentTheme: () => 'dark',
+      saveAppSettings: (next) => next,
+    },
+    './utils/i18n.js': await import('./src/utils/i18n.js'),
+    './hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
+    './hooks/useAnalyzerWorker.js': { __esModule: true, useAnalyzerWorker: () => ({ stats: { totalMessages: 0, messageRatio: {} }, vocabulary: { topWords: [], topEmojis: [] }, isLoading: false }) },
+    'lucide-react': { __esModule: true },
+  };
+  new Function('require', 'module', 'exports', code)((id) => mocks[id] || nodeRequire(id), loaded, loaded.exports);
+  const App = loaded.exports.default;
+
+  const tree = App();
+  const props = tree.props.children.props;
+  assert.equal(props.busy, false);
+
+  const importPromise = props.handleImport({ name: 'a.zip' });
+  assert.equal(await props.handleDeleteConversation('c1'), false);
+  assert.equal(await props.handleClearAllData(), false);
+  assert.equal(await props.handleLoadSample(), false);
+  assert.equal(importCalls, 1);
+  assert.equal(deleteCalls, 0);
+  assert.equal(clearCalls, 0);
+  assert.equal(sampleCalls, 0);
+
+  resolveImport({ conversationsImported: 1, messagesImported: 1, failed: 0, errors: [] });
+  await importPromise;
+
+  assert.equal(await props.handleDeleteConversation('c1'), true);
+  assert.equal(deleteCalls, 1);
+});
+
+test('App handleImport refreshes committed partial imports and storage info when importMetaZip rejects', async () => {
+  const source = await readFile(new URL('./src/App.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const realReact = nodeRequire('react');
+
+  const refs = [];
+  const states = [];
+  let refIdx = 0;
+  let stateIdx = 0;
+  const mockReact = {
+    ...realReact,
+    useRef(init) {
+      const i = refIdx++;
+      if (!(i in refs)) refs[i] = { current: init };
+      return refs[i];
+    },
+    useState(init) {
+      const i = stateIdx++;
+      if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+      const setState = (val) => {
+        states[i] = typeof val === 'function' ? val(states[i]) : val;
+      };
+      return [states[i], setState];
+    },
+    useEffect() {},
+    useMemo(fn) { return fn(); },
+    useCallback(fn) { return fn; },
+  };
+
+  let getConversationsCalls = 0;
+  let getStorageInfoCalls = 0;
+  const mocks = {
+    react: mockReact,
+    './components/Navbar.jsx': () => null,
+    './components/Sidebar.jsx': () => null,
+    './components/UploadZone.jsx': () => null,
+    './components/MobileBottomNav.jsx': () => null,
+    './components/MessageViewerModal.jsx': () => null,
+    './components/SettingsModal.jsx': () => null,
+    './components/ErrorBoundary.jsx': ({ children }) => children,
+    './components/cards/OverviewStats.jsx': () => null,
+    './components/cards/TimelineCard.jsx': () => null,
+    './components/cards/HabitTimeCard.jsx': () => null,
+    './components/cards/TopWordsCard.jsx': () => null,
+    './components/cards/MemoriesCalendarView.jsx': () => null,
+    './services/db.js': {
+      __esModule: true,
+      getConversations: async () => {
+        getConversationsCalls += 1;
+        return [{ id: 'partial', title: 'Partial', participants: [], messageCount: 1, lastTimestamp: 1 }];
+      },
+      getMessages: async () => [],
+      deleteConversation: async () => ({ messages: 0, media: 0 }),
+      clearAllData: async () => {},
+      getStorageInfo: async () => {
+        getStorageInfoCalls += 1;
+        return { usage: 10, quota: 100 };
+      },
+      requestPersistentStorage: async () => false,
+      importConversations: async () => ({}),
+    },
+    './services/analyzerClient.js': { __esModule: true, releaseSearchSession: () => {} },
+    './utils/importFlow.js': {
+      __esModule: true,
+      importMetaZip: async () => { throw new Error('stream crashed'); },
+    },
+    './utils/sampleDataset.js': { __esModule: true, createSampleDataset: () => ({ conversations: [], media: [], errors: [] }) },
+    './utils/settings.js': {
+      __esModule: true,
+      applyLanguage: () => 'vi',
+      applyMediaSizeSettings: () => {},
+      applyTheme: (theme) => theme || 'dark',
+      loadAppSettings: () => ({ language: 'vi', allowExternalMediaPreview: false, mediaSizes: { gif: 280, sticker: 24, image: 320, video: 360 } }),
+      readCurrentTheme: () => 'dark',
+      saveAppSettings: (next) => next,
+    },
+    './utils/i18n.js': await import('./src/utils/i18n.js'),
+    './hooks/useI18n.js': await import('./src/hooks/useI18n.js'),
+    './hooks/useAnalyzerWorker.js': { __esModule: true, useAnalyzerWorker: () => ({ stats: { totalMessages: 0, messageRatio: {} }, vocabulary: { topWords: [], topEmojis: [] }, isLoading: false }) },
+    'lucide-react': { __esModule: true },
+  };
+  new Function('require', 'module', 'exports', code)((id) => mocks[id] || nodeRequire(id), loaded, loaded.exports);
+  const App = loaded.exports.default;
+
+  const props = App().props.children.props;
+  assert.equal(await props.handleImport({ name: 'bad.zip' }), false);
+  assert.equal(getConversationsCalls, 1);
+  assert.equal(getStorageInfoCalls, 1);
+  assert.equal(states.includes('stream crashed'), true);
 });

@@ -58,7 +58,7 @@ export default function SettingsModal({
   theme = 'dark',
   onThemeChange,
   storageInfo = null,
-  hasConversations = false,
+  busy = false,
   onClearAll,
   onClose,
 }) {
@@ -98,8 +98,8 @@ export default function SettingsModal({
   }, [effectiveStopwordsText]);
 
   useEffect(() => {
-    if (!hasConversations) setConfirmClear(false);
-  }, [hasConversations]);
+    if (busy) setConfirmClear(false);
+  }, [busy]);
 
   useModalFocus(dialogRef, {
     initialFocusRef: closeButtonRef,
@@ -756,7 +756,7 @@ export default function SettingsModal({
                     )}
                   </div>
 
-                  {hasConversations && onClearAll && (
+                  {onClearAll && (
                     <div className="settings-storage-actions">
                       {confirmClear ? (
                         <div className="settings-clear-confirm" role="group" aria-label={t('settings.clearConfirmAria')}>
@@ -765,7 +765,9 @@ export default function SettingsModal({
                             <button
                               type="button"
                               className="settings-danger-confirm"
+                              disabled={busy}
                               onClick={async () => {
+                                if (busy) return;
                                 setConfirmClear(false);
                                 await onClearAll();
                                 onClose?.();
@@ -776,6 +778,7 @@ export default function SettingsModal({
                             <button
                               type="button"
                               className="settings-cancel-button"
+                              disabled={busy}
                               onClick={() => setConfirmClear(false)}
                             >
                               {t('common.cancel')}
@@ -786,6 +789,7 @@ export default function SettingsModal({
                         <button
                           type="button"
                           className="settings-clear-button"
+                          disabled={busy}
                           onClick={() => setConfirmClear(true)}
                         >
                           <Trash2 size={14} aria-hidden="true" />

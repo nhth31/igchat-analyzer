@@ -495,6 +495,343 @@ test('batched media reads and data lifecycle helpers clean up local data', async
   await deleteTestDatabase();
 });
 
+test('deleteConversation rolls back messages, media, and metadata if any delete aborts', async () => {
+  const {
+    openDB, importConversations, getConversations, getMessages, getMediaMany, deleteConversation,
+  } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  await importConversations({
+    errors: [],
+    conversations: [{
+      id: 'atomic_del', folderName: 'atomic_del', title: 'Atomic Delete', participants,
+      messages: [message(8, 8, 'A', 'keep me')],
+      sourcePath: 'messages/inbox/atomic_del', messageCount: 1, lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null, source: 'zip',
+    }],
+    media: [
+      { conversationId: 'atomic_del', path: 'photos/one.jpg', blob: new Blob(['img']), mimeType: 'image/jpeg' },
+    ],
+  });
+
+  const db = await openDB();
+  const storePrototype = Object.getPrototypeOf(db.transaction('media', 'readonly').objectStore('media'));
+  const originalDelete = storePrototype.delete;
+  storePrototype.delete = function abortMediaDelete(key, ...args) {
+    const request = originalDelete.call(this, key, ...args);
+    if (this.name === 'media') this.transaction.abort();
+    return request;
+  };
+
+  try {
+    await assert.rejects(() => deleteConversation('atomic_del'));
+    assert.deepEqual((await getConversations()).map(({ id }) => id), ['atomic_del']);
+    assert.equal((await getMessages('atomic_del')).length, 1);
+    assert.equal((await getMediaMany('atomic_del', ['photos/one.jpg'])).size, 1);
+  } finally {
+    storePrototype.delete = originalDelete;
+    await deleteTestDatabase();
+  }
+});
+
+test('saveConversation stores 0 when no messages exist instead of falling back to declared count', async () => {
+  const { openImportSession, getConversations } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const session = await openImportSession();
+  try {
+    await session.saveConversation({
+      id: 'zero_real_count',
+      folderName: 'zero_real_count',
+      title: 'Zero Real Count',
+      participants: [{ name: 'A' }],
+      sourcePath: 'messages/inbox/zero_real_count',
+      messageCount: 5,
+      lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null,
+      source: 'zip',
+    });
+  } finally {
+    session.close();
+  }
+
+  const saved = (await getConversations()).find(({ id }) => id === 'zero_real_count');
+  assert.equal(saved.messageCount, 0);
+  await deleteTestDatabase();
+});
+
+test('aborted second message batch keeps first batch visible with exact committed count and timestamp', async () => {
+  const { openDB, importConversations, getConversations, getMessages } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const base = localStamp(8, 1);
+  const messages = Array.from({ length: 2005 }, (_, i) => ({
+    sender_name: i % 2 === 0 ? 'A' : 'B',
+    timestamp_ms: base + i * 1000,
+    content: `msg-${i}`,
+  }));
+
+  const db = await openDB();
+  const storePrototype = Object.getPrototypeOf(db.transaction('messages', 'readonly').objectStore('messages'));
+  const originalPut = storePrototype.put;
+  storePrototype.put = function abortSecondBatch(value, ...args) {
+    const request = originalPut.call(this, value, ...args);
+    if (this.name === 'messages' && value?.content === 'msg-2002') this.transaction.abort();
+    return request;
+  };
+
+  try {
+    const summary = await importConversations({
+      conversations: [{
+        id: 'partial_batch_chat',
+        folderName: 'partial_batch_chat',
+        title: 'Partial Batch',
+        participants,
+        messages,
+        sourcePath: 'messages/inbox/partial_batch_chat',
+        messageCount: messages.length,
+        lastTimestamp: messages.at(-1).timestamp_ms,
+        lastSyncedAt: null,
+        source: 'zip',
+      }],
+      media: [],
+      errors: [],
+    });
+
+    const convs = await getConversations();
+    const stored = await getMessages('partial_batch_chat');
+    const saved = convs.find(({ id }) => id === 'partial_batch_chat');
+
+    assert.equal(summary.failed, 1);
+    assert.equal(summary.conversationsImported, 1);
+    assert.equal(summary.messagesImported, 2000);
+    assert.ok(saved, 'partially imported conversation must be visible in conversations list');
+    assert.equal(saved.messageCount, 2000);
+    assert.equal(saved.lastTimestamp, messages[1999].timestamp_ms);
+    assert.equal(stored.length, 2000);
+  } finally {
+    storePrototype.put = originalPut;
+    await deleteTestDatabase();
+  }
+});
+
+test('aborted media write keeps new and existing conversations visible, accurately counted, and retryable', async () => {
+  const { openDB, getConversations, getMessages } = await import('./src/services/db.js');
+  const { runImportStream } = await import('./src/utils/importStreamRunner.js');
+  await deleteTestDatabase();
+
+  const makeStream = (conv) => async function* stream() {
+    yield { type: 'conversation', conversation: conv, totalConversations: 1 };
+    yield {
+      type: 'media',
+      conversationId: conv.id,
+      media: [{ conversationId: conv.id, path: 'photos/fail.jpg', blob: new Blob(['x']), mimeType: 'image/jpeg' }],
+    };
+    yield { type: 'conversation-done', conversation: conv };
+  };
+
+  const newConv = {
+    id: 'partial_media_new',
+    folderName: 'partial_media_new',
+    title: 'New Media Fail',
+    participants,
+    messages: [message(8, 8, 'A', 'first')],
+    sourcePath: 'messages/inbox/partial_media_new',
+    messageCount: 1,
+    lastTimestamp: localStamp(8, 8),
+    lastSyncedAt: null,
+    source: 'zip',
+  };
+
+  const existingConv = {
+    id: 'partial_media_existing',
+    folderName: 'partial_media_existing',
+    title: 'Existing Media Fail',
+    participants,
+    messages: [message(8, 8, 'A', 'old')],
+    sourcePath: 'messages/inbox/partial_media_existing',
+    messageCount: 1,
+    lastTimestamp: localStamp(8, 8),
+    lastSyncedAt: null,
+    source: 'zip',
+  };
+
+  const { importConversations } = await import('./src/services/db.js');
+  await importConversations({ conversations: [existingConv], media: [], errors: [] });
+
+  const db = await openDB();
+  const storePrototype = Object.getPrototypeOf(db.transaction('media', 'readonly').objectStore('media'));
+  const originalPut = storePrototype.put;
+  let shouldAbortMedia = true;
+  storePrototype.put = function abortMediaPut(value, ...args) {
+    const request = originalPut.call(this, value, ...args);
+    if (shouldAbortMedia && this.name === 'media') this.transaction.abort();
+    return request;
+  };
+
+  try {
+    const newSummary = await runImportStream({ name: 'new.zip' }, { parseStream: makeStream(newConv) });
+    assert.equal(newSummary.failed, 1);
+    assert.equal(newSummary.conversationsImported, 1);
+    assert.equal(newSummary.messagesImported, 1);
+    const savedNew = (await getConversations()).find(({ id }) => id === 'partial_media_new');
+    assert.ok(savedNew, 'new conversation must be listed even when media fails');
+    assert.equal(savedNew.messageCount, 1);
+
+    const existingUpdate = {
+      ...existingConv,
+      messages: [message(8, 8, 'A', 'old'), message(8, 9, 'B', 'new')],
+      messageCount: 2,
+      lastTimestamp: localStamp(8, 9),
+    };
+    const existSummary = await runImportStream({ name: 'exist.zip' }, { parseStream: makeStream(existingUpdate) });
+    assert.equal(existSummary.failed, 1);
+    assert.equal(existSummary.conversationsUpdated, 1);
+    assert.equal(existSummary.messagesImported, 1);
+    const savedExist = (await getConversations()).find(({ id }) => id === 'partial_media_existing');
+    assert.equal(savedExist.messageCount, 2);
+    assert.equal(savedExist.lastTimestamp, localStamp(8, 9));
+
+    shouldAbortMedia = false;
+    const retrySummary = await runImportStream({ name: 'new.zip' }, { parseStream: makeStream(newConv) });
+    assert.equal(retrySummary.failed, 0);
+    assert.equal(retrySummary.messagesImported, 0);
+    assert.equal(retrySummary.duplicates, 1);
+    assert.equal(retrySummary.mediaImported, 1);
+    assert.equal((await getMessages('partial_media_new')).length, 1);
+  } finally {
+    storePrototype.put = originalPut;
+    await deleteTestDatabase();
+  }
+});
+
+test('zero-message conversation and duplicate-only reimport update metadata without double-counting', async () => {
+  const { importConversations, getConversations } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const emptySummary = await importConversations({
+    conversations: [{
+      id: 'empty_chat',
+      folderName: 'empty_chat',
+      title: 'Empty Chat',
+      participants,
+      messages: [],
+      sourcePath: 'messages/inbox/empty_chat',
+      messageCount: 0,
+      lastTimestamp: null,
+      lastSyncedAt: null,
+      source: 'zip',
+    }],
+    media: [],
+    errors: [],
+  });
+  assert.equal(emptySummary.conversationsImported, 1);
+  assert.equal(emptySummary.conversationsUpdated, 0);
+  assert.equal((await getConversations()).find(({ id }) => id === 'empty_chat').messageCount, 0);
+
+  const first = await importConversations({
+    conversations: [{
+      id: 'dup_meta_chat',
+      folderName: 'dup_meta_chat',
+      title: 'dup_meta_chat',
+      participants: [{ name: 'A' }],
+      messages: [message(8, 8, 'A', 'hello')],
+      sourcePath: 'messages/inbox/dup_meta_chat',
+      messageCount: 1,
+      lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null,
+      source: 'zip',
+    }],
+    media: [],
+    errors: [],
+  });
+  assert.equal(first.conversationsImported, 1);
+
+  const second = await importConversations({
+    conversations: [{
+      id: 'dup_meta_chat',
+      folderName: 'dup_meta_chat',
+      title: 'Real Title',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [message(8, 8, 'A', 'hello')],
+      sourcePath: 'messages/inbox/dup_meta_chat',
+      messageCount: 1,
+      lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null,
+      source: 'zip',
+    }],
+    media: [],
+    errors: [],
+  });
+  assert.equal(second.conversationsImported, 0);
+  assert.equal(second.conversationsUpdated, 1);
+  assert.equal(second.messagesImported, 0);
+  assert.equal(second.duplicates, 1);
+  const conv = (await getConversations()).find(({ id }) => id === 'dup_meta_chat');
+  assert.equal(conv.title, 'Real Title');
+  assert.deepEqual(conv.participants.map((p) => p.name), ['A', 'B']);
+  await deleteTestDatabase();
+});
+
+test('a single corrupted media entry does not abort sibling media or remaining conversations', async () => {
+  const { default: JSZip } = await import('jszip');
+  const { parseMetaZipStream } = await import('./src/utils/zipParser.js');
+  const { runImportStream } = await import('./src/utils/importStreamRunner.js');
+  const { getConversations, getMediaMany } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const archive = await makeArchive(async (zip) => {
+    zip.file('messages/inbox/chat_a/message_1.json', JSON.stringify({
+      title: 'A', participants: [{ name: 'A' }],
+      messages: [{ sender_name: 'A', timestamp_ms: 1000, content: 'hello A' }],
+    }));
+    zip.file('messages/inbox/chat_b/message_1.json', JSON.stringify({
+      title: 'B', participants: [{ name: 'B' }],
+      messages: [
+        { sender_name: 'B', timestamp_ms: 2000, photos: [{ uri: 'photos/good.jpg' }] },
+        { sender_name: 'B', timestamp_ms: 2001, photos: [{ uri: 'photos/bad.jpg' }] },
+      ],
+    }));
+    zip.file('messages/inbox/chat_b/photos/good.jpg', Uint8Array.from([1, 2, 3]));
+    zip.file('messages/inbox/chat_b/photos/bad.jpg', Uint8Array.from([4, 5, 6]));
+    zip.file('messages/inbox/chat_c/message_1.json', JSON.stringify({
+      title: 'C', participants: [{ name: 'C' }],
+      messages: [{ sender_name: 'C', timestamp_ms: 3000, content: 'hello C' }],
+    }));
+  });
+
+  const probeZip = new JSZip();
+  probeZip.file('probe.txt', 'x');
+  const zipEntryProto = Object.getPrototypeOf(probeZip.file('probe.txt'));
+  const originalAsync = zipEntryProto.async;
+  zipEntryProto.async = function failBadImage(type, ...args) {
+    if (this.name === 'messages/inbox/chat_b/photos/bad.jpg' && type === 'blob') {
+      return Promise.reject(new Error('corrupt deflate stream'));
+    }
+    return originalAsync.call(this, type, ...args);
+  };
+
+  try {
+    const summary = await runImportStream(archive, { parseStream: parseMetaZipStream });
+    const convs = await getConversations();
+    const bMedia = await getMediaMany('chat_b', ['photos/good.jpg', 'photos/bad.jpg']);
+
+    assert.deepEqual(convs.map(({ id }) => id).sort(), ['chat_a', 'chat_b', 'chat_c']);
+    assert.equal(summary.conversationsImported, 3);
+    assert.equal(summary.failed, 0);
+    assert.equal(bMedia.has('photos/good.jpg'), true);
+    assert.equal(bMedia.has('photos/bad.jpg'), false);
+    assert.equal(summary.errors.some((err) => (
+      err.category === 'media'
+      && err.conversationId === 'chat_b'
+      && err.path === 'photos/bad.jpg'
+    )), true);
+  } finally {
+    zipEntryProto.async = originalAsync;
+    await deleteTestDatabase();
+  }
+});
+
 test('ZIP-only and recent sync timestamps produce the supplied status labels', async () => {
   const { getSyncStatusMeta } = await import('./src/services/db.js');
   assert.equal(typeof getSyncStatusMeta, 'function');
@@ -1461,6 +1798,1029 @@ test('parseMetaZip reads message_requests, archived_threads, filtered_threads, a
   assert.equal(result.conversations.find((c) => c.id === 'req_1')?.threadCategory, 'message_requests');
   assert.equal(result.conversations.find((c) => c.id === 'arch_2')?.threadCategory, 'archived_threads');
   assert.equal(result.conversations.find((c) => c.id === 'filt_3')?.threadCategory, 'filtered_threads');
+});
+
+test('parseMetaZip keeps identical relative media paths distinct across merged inbox and e2ee_cutover folders in either order', async () => {
+  const { parseMetaZip } = await import('./src/utils/zipParser.js');
+  const { importConversations, getMedia } = await import('./src/services/db.js');
+
+  for (const cutoverFirst of [false, true]) {
+    await deleteTestDatabase();
+    const archive = await makeArchive(async (zip) => {
+      const addInbox = () => {
+        zip.file('messages/inbox/duo_99/message_1.json', JSON.stringify({
+          title: 'Merged Same Name',
+          participants: [{ name: 'An' }, { name: 'Bình' }],
+          messages: [
+            { sender_name: 'An', timestamp_ms: 2000, content: 'inbox pic', photos: [{ uri: 'photos/1.jpg' }] },
+          ],
+        }));
+        zip.file('messages/inbox/duo_99/photos/1.jpg', Uint8Array.from([1, 1, 1]));
+      };
+      const addCutover = () => {
+        zip.file('messages/e2ee_cutover/duo_99/message_1.json', JSON.stringify({
+          title: 'duo_99',
+          participants: [{ name: 'An' }, { name: 'Bình' }],
+          messages: [
+            { sender_name: 'Bình', timestamp_ms: 1000, content: 'cutover pic', photos: [{ uri: 'photos/1.jpg' }] },
+          ],
+        }));
+        zip.file('messages/e2ee_cutover/duo_99/photos/1.jpg', Uint8Array.from([9, 9, 9, 9]));
+      };
+      if (cutoverFirst) {
+        addCutover();
+        addInbox();
+      } else {
+        addInbox();
+        addCutover();
+      }
+    });
+
+    const parsed = await parseMetaZip(archive);
+    assert.equal(parsed.errors.length, 0);
+    assert.equal(parsed.media.length, 2, `expected 2 distinct media blobs (cutoverFirst=${cutoverFirst})`);
+
+    await importConversations(parsed);
+    const conv = parsed.conversations[0];
+    const cutoverMsg = conv.messages.find((m) => m.content === 'cutover pic');
+    const inboxMsg = conv.messages.find((m) => m.content === 'inbox pic');
+    assert.notEqual(cutoverMsg.photos[0].uri, inboxMsg.photos[0].uri);
+
+    const cutoverBlob = await getMedia('duo_99', cutoverMsg.photos[0].uri);
+    const inboxBlob = await getMedia('duo_99', inboxMsg.photos[0].uri);
+    assert.equal(cutoverBlob.size, 4);
+    assert.equal(inboxBlob.size, 3);
+    assert.deepEqual([...new Uint8Array(await cutoverBlob.arrayBuffer())], [9, 9, 9, 9]);
+    assert.deepEqual([...new Uint8Array(await inboxBlob.arrayBuffer())], [1, 1, 1]);
+  }
+  await deleteTestDatabase();
+});
+
+test('parseMetaZip strips wrapper root from disambiguated paths on merged wrapped archives', async () => {
+  const { parseMetaZip } = await import('./src/utils/zipParser.js');
+  const archive = await makeArchive(async (zip) => {
+    zip.file('backup_root/your_instagram_activity/messages/inbox/duo_w/message_1.json', JSON.stringify({
+      title: 'Wrapped Merged',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'A', timestamp_ms: 2000, photos: [{ uri: 'photos/1.jpg' }] },
+      ],
+    }));
+    zip.file('backup_root/your_instagram_activity/messages/inbox/duo_w/photos/1.jpg', Uint8Array.from([1, 2]));
+    zip.file('backup_root/your_instagram_activity/messages/e2ee_cutover/duo_w/message_1.json', JSON.stringify({
+      title: 'duo_w',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'B', timestamp_ms: 1000, photos: [{ uri: 'photos/1.jpg' }] },
+      ],
+    }));
+    zip.file('backup_root/your_instagram_activity/messages/e2ee_cutover/duo_w/photos/1.jpg', Uint8Array.from([3, 4, 5]));
+  });
+
+  const parsed = await parseMetaZip(archive);
+  assert.equal(parsed.errors.length, 0);
+  assert.equal(parsed.media.length, 2);
+  assert.deepEqual(
+    parsed.media.map((m) => m.path).sort(),
+    [
+      'your_instagram_activity/messages/e2ee_cutover/duo_w/photos/1.jpg',
+      'your_instagram_activity/messages/inbox/duo_w/photos/1.jpg',
+    ],
+  );
+});
+
+test('parseMetaZip keeps relative missing media scoped to its chunk folder on merged archives', async () => {
+  const { parseMetaZip } = await import('./src/utils/zipParser.js');
+  const archive = await makeArchive(async (zip) => {
+    zip.file('messages/inbox/duo_miss/message_1.json', JSON.stringify({
+      title: 'Missing In Inbox',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'A', timestamp_ms: 2000, content: 'inbox missing', photos: [{ uri: 'photos/1.jpg' }] },
+      ],
+    }));
+    zip.file('messages/e2ee_cutover/duo_miss/message_1.json', JSON.stringify({
+      title: 'duo_miss',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'B', timestamp_ms: 1000, content: 'cutover present', photos: [{ uri: 'photos/1.jpg' }] },
+      ],
+    }));
+    zip.file('messages/e2ee_cutover/duo_miss/photos/1.jpg', Uint8Array.from([9, 8, 7]));
+  });
+
+  const parsed = await parseMetaZip(archive);
+  const inboxMsg = parsed.conversations[0].messages.find((m) => m.content === 'inbox missing');
+  const cutoverMsg = parsed.conversations[0].messages.find((m) => m.content === 'cutover present');
+  assert.equal(inboxMsg.photos[0].uri, 'photos/1.jpg');
+  assert.equal(cutoverMsg.photos[0].uri, 'messages/e2ee_cutover/duo_miss/photos/1.jpg');
+  assert.equal(parsed.media.length, 1);
+  assert.equal(parsed.errors.some((e) => e.category === 'media' && e.path === 'photos/1.jpg'), true);
+});
+
+test('parseMetaZip preserves both entries when a merged archive mixes wrapped and unwrapped roots', async () => {
+  const { parseMetaZip } = await import('./src/utils/zipParser.js');
+  const archive = await makeArchive(async (zip) => {
+    zip.file('backup_root/messages/inbox/duo_mix/message_1.json', JSON.stringify({
+      title: 'Mixed Roots',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'A', timestamp_ms: 1000, content: 'wrapped', photos: [{ uri: 'photos/1.jpg' }] },
+      ],
+    }));
+    zip.file('backup_root/messages/inbox/duo_mix/photos/1.jpg', Uint8Array.from([1, 2]));
+    zip.file('messages/inbox/duo_mix/message_1.json', JSON.stringify({
+      title: 'duo_mix',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'B', timestamp_ms: 2000, content: 'unwrapped', photos: [{ uri: 'photos/1.jpg' }] },
+      ],
+    }));
+    zip.file('messages/inbox/duo_mix/photos/1.jpg', Uint8Array.from([3, 4, 5]));
+  });
+
+  const parsed = await parseMetaZip(archive);
+  assert.equal(parsed.errors.length, 0);
+  assert.equal(parsed.media.length, 2);
+  const wrappedMsg = parsed.conversations[0].messages.find((m) => m.content === 'wrapped');
+  const unwrappedMsg = parsed.conversations[0].messages.find((m) => m.content === 'unwrapped');
+  assert.equal(wrappedMsg.photos[0].uri, 'backup_root/messages/inbox/duo_mix/photos/1.jpg');
+  assert.equal(unwrappedMsg.photos[0].uri, 'messages/inbox/duo_mix/photos/1.jpg');
+});
+
+test('parseMetaZip keeps canonical Meta media URIs distinct across wrapped and unwrapped mixed roots', async () => {
+  const { parseMetaZip } = await import('./src/utils/zipParser.js');
+  const archive = await makeArchive(async (zip) => {
+    zip.file('backup_root/messages/inbox/duo_cmix/message_1.json', JSON.stringify({
+      title: 'Canonical Mixed',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'A', timestamp_ms: 1000, content: 'wrapped', photos: [{ uri: 'messages/inbox/duo_cmix/photos/1.jpg' }] },
+      ],
+    }));
+    zip.file('backup_root/messages/inbox/duo_cmix/photos/1.jpg', Uint8Array.from([1, 2]));
+    zip.file('messages/inbox/duo_cmix/message_1.json', JSON.stringify({
+      title: 'duo_cmix',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'B', timestamp_ms: 2000, content: 'unwrapped', photos: [{ uri: 'messages/inbox/duo_cmix/photos/1.jpg' }] },
+      ],
+    }));
+    zip.file('messages/inbox/duo_cmix/photos/1.jpg', Uint8Array.from([3, 4, 5]));
+  });
+
+  const parsed = await parseMetaZip(archive);
+  assert.equal(parsed.errors.length, 0);
+  assert.equal(parsed.media.length, 2);
+  const wrappedMsg = parsed.conversations[0].messages.find((m) => m.content === 'wrapped');
+  const unwrappedMsg = parsed.conversations[0].messages.find((m) => m.content === 'unwrapped');
+  assert.equal(wrappedMsg.photos[0].uri, 'backup_root/messages/inbox/duo_cmix/photos/1.jpg');
+  assert.equal(unwrappedMsg.photos[0].uri, 'messages/inbox/duo_cmix/photos/1.jpg');
+  const wrappedBlob = parsed.media.find((m) => m.path === wrappedMsg.photos[0].uri)?.blob;
+  const unwrappedBlob = parsed.media.find((m) => m.path === unwrappedMsg.photos[0].uri)?.blob;
+  assert.equal(wrappedBlob.size, 2);
+  assert.equal(unwrappedBlob.size, 3);
+
+  // Mixed roots with missing canonical file in either root must report a media error instead of cross-matching
+  for (const missingWrapped of [true, false]) {
+    const missArchive = await makeArchive(async (zip) => {
+      zip.file('backup_root/messages/inbox/duo_cmiss/message_1.json', JSON.stringify({
+        title: 'Mixed Missing',
+        participants: [{ name: 'A' }, { name: 'B' }],
+        messages: [
+          { sender_name: 'A', timestamp_ms: 1000, content: 'wrapped', photos: [{ uri: 'messages/inbox/duo_cmiss/photos/1.jpg' }] },
+        ],
+      }));
+      if (!missingWrapped) zip.file('backup_root/messages/inbox/duo_cmiss/photos/1.jpg', Uint8Array.from([1, 2]));
+      zip.file('messages/inbox/duo_cmiss/message_1.json', JSON.stringify({
+        title: 'duo_cmiss',
+        participants: [{ name: 'A' }, { name: 'B' }],
+        messages: [
+          { sender_name: 'B', timestamp_ms: 2000, content: 'unwrapped', photos: [{ uri: 'messages/inbox/duo_cmiss/photos/1.jpg' }] },
+        ],
+      }));
+      if (missingWrapped) zip.file('messages/inbox/duo_cmiss/photos/1.jpg', Uint8Array.from([3, 4, 5]));
+    });
+    const missParsed = await parseMetaZip(missArchive);
+    assert.equal(missParsed.media.length, 1, `missingWrapped=${missingWrapped}`);
+    assert.equal(missParsed.errors.some((e) => e.category === 'media'), true, `missingWrapped=${missingWrapped}`);
+  }
+
+  // Wrapper folder name containing "messages/" (e.g. ig_messages/) must strip cleanly and isolate missing canonical paths
+  const igWrapArchive = await makeArchive(async (zip) => {
+    zip.file('ig_messages/messages/inbox/duo_igw/message_1.json', JSON.stringify({
+      title: 'IG Wrap', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'A', timestamp_ms: 1000, photos: [{ uri: 'photos/1.jpg' }] }],
+    }));
+    zip.file('ig_messages/messages/inbox/duo_igw/photos/1.jpg', Uint8Array.from([1, 2]));
+    zip.file('ig_messages/messages/e2ee_cutover/duo_igw/message_1.json', JSON.stringify({
+      title: 'duo_igw', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'B', timestamp_ms: 2000, photos: [{ uri: 'photos/2.jpg' }] }],
+    }));
+    zip.file('ig_messages/messages/e2ee_cutover/duo_igw/photos/2.jpg', Uint8Array.from([3, 4]));
+  });
+  const igWrapParsed = await parseMetaZip(igWrapArchive);
+  assert.deepEqual(
+    igWrapParsed.media.map((m) => m.path).sort(),
+    [
+      'messages/e2ee_cutover/duo_igw/photos/2.jpg',
+      'messages/inbox/duo_igw/photos/1.jpg',
+    ],
+  );
+
+  const igMixMissArchive = await makeArchive(async (zip) => {
+    zip.file('ig_messages/messages/inbox/duo_igmix/message_1.json', JSON.stringify({
+      title: 'IG Mix Miss', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'A', timestamp_ms: 1000, content: 'w', photos: [{ uri: 'messages/inbox/duo_igmix/photos/missing.jpg' }] }],
+    }));
+    zip.file('messages/inbox/duo_igmix/message_1.json', JSON.stringify({
+      title: 'duo_igmix', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'B', timestamp_ms: 2000, content: 'u' }],
+    }));
+  });
+  const igMixMissParsed = await parseMetaZip(igMixMissArchive);
+  assert.equal(
+    igMixMissParsed.conversations[0].messages.find((m) => m.content === 'w').photos[0].uri,
+    'ig_messages/messages/inbox/duo_igmix/photos/missing.jpg',
+  );
+  assert.equal(igMixMissParsed.errors.some((e) => e.category === 'media'), true);
+
+  // Standalone "messages/" wrapper directory segments must still compute the last Meta root
+  const nestedWrapArchive = await makeArchive(async (zip) => {
+    zip.file('backup/messages/export1/messages/inbox/duo_m/message_1.json', JSON.stringify({
+      title: 'Nested', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'A', timestamp_ms: 1000, content: 'e1', photos: [{ uri: 'messages/inbox/duo_m/photos/1.jpg' }] }],
+    }));
+    zip.file('backup/messages/export1/messages/inbox/duo_m/photos/1.jpg', Uint8Array.from([1, 2]));
+    zip.file('backup/messages/export2/messages/e2ee_cutover/duo_m/message_1.json', JSON.stringify({
+      title: 'duo_m', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'B', timestamp_ms: 2000, content: 'e2', photos: [{ uri: 'messages/inbox/duo_m/photos/1.jpg' }] }],
+    }));
+    zip.file('backup/messages/export2/messages/inbox/duo_m/photos/1.jpg', Uint8Array.from([3, 4, 5]));
+  });
+  const nestedParsed = await parseMetaZip(nestedWrapArchive);
+  assert.equal(nestedParsed.errors.length, 0);
+  assert.equal(nestedParsed.media.length, 2);
+  const e1Uri = nestedParsed.conversations[0].messages.find((m) => m.content === 'e1').photos[0].uri;
+  const e2Uri = nestedParsed.conversations[0].messages.find((m) => m.content === 'e2').photos[0].uri;
+  assert.notEqual(e1Uri, e2Uri);
+  assert.equal(nestedParsed.media.find((m) => m.path === e1Uri).blob.size, 2);
+  assert.equal(nestedParsed.media.find((m) => m.path === e2Uri).blob.size, 3);
+
+  const nestedMissArchive = await makeArchive(async (zip) => {
+    zip.file('messages/old/messages/inbox/duo_m2/message_1.json', JSON.stringify({
+      title: 'Nested Miss', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'A', timestamp_ms: 1000, content: 'old', photos: [{ uri: 'messages/inbox/duo_m2/photos/missing.jpg' }] }],
+    }));
+    zip.file('backup/messages/e2ee_cutover/duo_m2/message_1.json', JSON.stringify({
+      title: 'duo_m2', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'B', timestamp_ms: 2000, content: 'b', photos: [{ uri: 'messages/photos/shared.jpg' }] }],
+    }));
+    zip.file('messages/photos/shared.jpg', Uint8Array.from([9, 9]));
+  });
+  const nestedMissParsed = await parseMetaZip(nestedMissArchive);
+  assert.equal(
+    nestedMissParsed.conversations[0].messages.find((m) => m.content === 'old').photos[0].uri,
+    'messages/old/messages/inbox/duo_m2/photos/missing.jpg',
+  );
+  assert.equal(
+    nestedMissParsed.conversations[0].messages.find((m) => m.content === 'b').photos[0].uri,
+    'backup/messages/photos/shared.jpg',
+  );
+  assert.equal(nestedMissParsed.media.length, 0);
+  assert.equal(nestedMissParsed.errors.filter((e) => e.category === 'media').length, 2);
+
+  // Mixed root with backup_2 (old layout) inserted before backup_1 (your_instagram_activity layout) sharing messages/stickers_used/s1.png
+  const mixedActivityArchive = await makeArchive(async (zip) => {
+    zip.file('backup_2/messages/e2ee_cutover/duo_act/message_1.json', JSON.stringify({
+      title: 'duo_act', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'B', timestamp_ms: 1000, content: 'old', photos: [{ uri: 'messages/stickers_used/s1.png' }] }],
+    }));
+    zip.file('backup_2/messages/stickers_used/s1.png', Uint8Array.from([1, 2]));
+    zip.file('backup_1/your_instagram_activity/messages/inbox/duo_act/message_1.json', JSON.stringify({
+      title: 'Mixed Activity', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'A', timestamp_ms: 2000, content: 'new', photos: [{ uri: 'messages/stickers_used/s1.png' }] }],
+    }));
+    zip.file('backup_1/your_instagram_activity/messages/stickers_used/s1.png', Uint8Array.from([3, 4, 5]));
+  });
+  const mixedActParsed = await parseMetaZip(mixedActivityArchive);
+  assert.equal(mixedActParsed.errors.length, 0);
+  assert.equal(mixedActParsed.media.length, 2);
+  const oldActUri = mixedActParsed.conversations[0].messages.find((m) => m.content === 'old').photos[0].uri;
+  const newActUri = mixedActParsed.conversations[0].messages.find((m) => m.content === 'new').photos[0].uri;
+  assert.equal(mixedActParsed.media.find((m) => m.path === oldActUri).blob.size, 2);
+  assert.equal(mixedActParsed.media.find((m) => m.path === newActUri).blob.size, 3);
+
+  // Old messages/ and new your_instagram_activity/messages/ under one parent folder must stay distinct
+  const sameParentArchive = await makeArchive(async (zip) => {
+    zip.file('backup/messages/inbox/duo_sp/message_1.json', JSON.stringify({
+      title: 'Same Parent', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'A', timestamp_ms: 1000, content: 'old', photos: [{ uri: 'messages/inbox/duo_sp/photos/1.jpg' }] },
+        { sender_name: 'A', timestamp_ms: 1500, content: 'old-canon', photos: [{ uri: 'your_instagram_activity/messages/inbox/duo_sp/photos/1.jpg' }] },
+      ],
+    }));
+    zip.file('backup/messages/inbox/duo_sp/photos/1.jpg', Uint8Array.from([1, 2]));
+    zip.file('backup/your_instagram_activity/messages/inbox/duo_sp/message_1.json', JSON.stringify({
+      title: 'duo_sp', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'B', timestamp_ms: 2000, content: 'new', photos: [{ uri: 'messages/inbox/duo_sp/photos/1.jpg' }] }],
+    }));
+    zip.file('backup/your_instagram_activity/messages/inbox/duo_sp/photos/1.jpg', Uint8Array.from([3, 4, 5]));
+  });
+  const sameParentParsed = await parseMetaZip(sameParentArchive);
+  assert.equal(sameParentParsed.errors.length, 0);
+  assert.equal(sameParentParsed.media.length, 2);
+  const spOldUri = sameParentParsed.conversations[0].messages.find((m) => m.content === 'old').photos[0].uri;
+  const spOldCanonUri = sameParentParsed.conversations[0].messages.find((m) => m.content === 'old-canon').photos[0].uri;
+  const spNewUri = sameParentParsed.conversations[0].messages.find((m) => m.content === 'new').photos[0].uri;
+  assert.notEqual(spOldUri, spNewUri);
+  assert.equal(spOldCanonUri, spOldUri);
+  assert.equal(sameParentParsed.media.find((m) => m.path === spOldUri).blob.size, 2);
+  assert.equal(sameParentParsed.media.find((m) => m.path === spNewUri).blob.size, 3);
+
+  // Missing your_instagram_activity/messages/ URI must not double/drop the prefix, collide with sibling roots, or hit stray files outside messages/
+  const sameParentMissArchive = await makeArchive(async (zip) => {
+    zip.file('backup/messages/inbox/duo_spm/message_1.json', JSON.stringify({
+      title: 'Same Parent Miss', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'A', timestamp_ms: 1000, content: 'old' },
+        { sender_name: 'A', timestamp_ms: 1500, content: 'old-miss-canon', photos: [{ uri: 'your_instagram_activity/messages/inbox/duo_spm/photos/only-new.jpg' }] },
+      ],
+    }));
+    zip.file('backup/your_instagram_activity/messages/inbox/duo_spm/message_1.json', JSON.stringify({
+      title: 'duo_spm', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'B', timestamp_ms: 2000, content: 'miss-canon', photos: [{ uri: 'your_instagram_activity/messages/inbox/duo_spm/photos/missing.jpg' }] },
+        { sender_name: 'B', timestamp_ms: 3000, content: 'miss-rel', photos: [{ uri: 'photos/stray.jpg' }] },
+      ],
+    }));
+    zip.file('backup/your_instagram_activity/messages/inbox/duo_spm/photos/only-new.jpg', Uint8Array.from([3, 4, 5]));
+    zip.file('backup/your_instagram_activity/photos/stray.jpg', Uint8Array.from([7, 7]));
+  });
+  const sameParentMissParsed = await parseMetaZip(sameParentMissArchive);
+  const expectedMissing = 'backup/your_instagram_activity/messages/inbox/duo_spm/photos/missing.jpg';
+  const expectedOldMissing = 'backup/messages/inbox/duo_spm/photos/only-new.jpg';
+  assert.equal(
+    sameParentMissParsed.conversations[0].messages.find((m) => m.content === 'miss-canon').photos[0].uri,
+    expectedMissing,
+  );
+  assert.equal(
+    sameParentMissParsed.conversations[0].messages.find((m) => m.content === 'old-miss-canon').photos[0].uri,
+    expectedOldMissing,
+  );
+  assert.equal(sameParentMissParsed.errors.some((e) => e.category === 'media' && e.path === expectedMissing), true);
+  assert.equal(sameParentMissParsed.errors.some((e) => e.category === 'media' && e.path === expectedOldMissing), true);
+  assert.equal(sameParentMissParsed.media.length, 0);
+  assert.equal(sameParentMissParsed.errors.some((e) => e.category === 'media' && e.path.endsWith('photos/stray.jpg')), true);
+
+  // Unwrapped old messages/ and sibling your_instagram_activity/messages/ at ZIP root
+  const unwrappedMixedArchive = await makeArchive(async (zip) => {
+    zip.file('messages/inbox/duo_uw/message_1.json', JSON.stringify({
+      title: 'Unwrapped Mixed', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'A', timestamp_ms: 1000, content: 'uw-old', photos: [{ uri: 'your_instagram_activity/messages/inbox/duo_uw/photos/1.jpg' }] },
+        { sender_name: 'A', timestamp_ms: 1500, content: 'uw-old-miss', photos: [{ uri: 'your_instagram_activity/messages/inbox/duo_uw/photos/only-new.jpg' }] },
+      ],
+    }));
+    zip.file('messages/inbox/duo_uw/photos/1.jpg', Uint8Array.from([1, 2]));
+    zip.file('your_instagram_activity/messages/inbox/duo_uw/message_1.json', JSON.stringify({
+      title: 'duo_uw', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'B', timestamp_ms: 2000, content: 'uw-new', photos: [{ uri: 'your_instagram_activity/messages/inbox/duo_uw/photos/1.jpg' }] }],
+    }));
+    zip.file('your_instagram_activity/messages/inbox/duo_uw/photos/1.jpg', Uint8Array.from([3, 4, 5]));
+    zip.file('your_instagram_activity/messages/inbox/duo_uw/photos/only-new.jpg', Uint8Array.from([6, 7, 8]));
+  });
+  const unwrappedParsed = await parseMetaZip(unwrappedMixedArchive);
+  const uwOldUri = unwrappedParsed.conversations[0].messages.find((m) => m.content === 'uw-old').photos[0].uri;
+  const uwOldMissUri = unwrappedParsed.conversations[0].messages.find((m) => m.content === 'uw-old-miss').photos[0].uri;
+  const uwNewUri = unwrappedParsed.conversations[0].messages.find((m) => m.content === 'uw-new').photos[0].uri;
+  assert.equal(uwOldUri, 'messages/inbox/duo_uw/photos/1.jpg');
+  assert.equal(uwNewUri, 'your_instagram_activity/messages/inbox/duo_uw/photos/1.jpg');
+  assert.equal(uwOldMissUri, 'messages/inbox/duo_uw/photos/only-new.jpg');
+  assert.equal(unwrappedParsed.media.length, 2);
+  assert.equal(unwrappedParsed.media.find((m) => m.path === uwOldUri).blob.size, 2);
+  assert.equal(unwrappedParsed.media.find((m) => m.path === uwNewUri).blob.size, 3);
+  assert.equal(unwrappedParsed.errors.filter((e) => e.category === 'media').length, 1);
+  assert.equal(unwrappedParsed.errors[0].path, 'messages/inbox/duo_uw/photos/only-new.jpg');
+});
+
+test('reimporting duplicate messages updates explicit reactions and preserves them when omitted', async () => {
+  const { importConversations, getMessages } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const baseMsg = { sender_name: 'A', timestamp_ms: localStamp(8, 8), content: 'hello' };
+  const makeConv = (msg) => ({
+    id: 'react_chat',
+    folderName: 'react_chat',
+    title: 'Reactions',
+    participants,
+    messages: [msg],
+    sourcePath: 'messages/inbox/react_chat',
+    messageCount: 1,
+    lastTimestamp: msg.timestamp_ms,
+    lastSyncedAt: null,
+    source: 'zip',
+  });
+
+  const first = await importConversations({ conversations: [makeConv(baseMsg)], media: [], errors: [] });
+  assert.equal(first.messagesImported, 1);
+
+  const added = await importConversations({
+    conversations: [makeConv({ ...baseMsg, reactions: [{ reaction: '❤️', actor: 'B' }] })],
+    media: [],
+    errors: [],
+  });
+  assert.equal(added.messagesImported, 0);
+  assert.equal(added.duplicates, 1);
+  assert.deepEqual((await getMessages('react_chat'))[0].reactions, [{ reaction: '❤️', actor: 'B' }]);
+
+  const omitted = await importConversations({ conversations: [makeConv(baseMsg)], media: [], errors: [] });
+  assert.equal(omitted.messagesImported, 0);
+  assert.equal(omitted.duplicates, 1);
+  assert.deepEqual((await getMessages('react_chat'))[0].reactions, [{ reaction: '❤️', actor: 'B' }]);
+
+  const cleared = await importConversations({
+    conversations: [makeConv({ ...baseMsg, reactions: [] })],
+    media: [],
+    errors: [],
+  });
+  assert.equal(cleared.messagesImported, 0);
+  assert.equal(cleared.duplicates, 1);
+  assert.deepEqual((await getMessages('react_chat'))[0].reactions, []);
+  await deleteTestDatabase();
+});
+
+test('reimporting duplicate messages upgrades media URI only when target blob exists', async () => {
+  const { importConversations, getMessages, getMedia } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const baseConv = (uri) => ({
+    id: 'media_upgrade',
+    folderName: 'media_upgrade',
+    title: 'Media Upgrade',
+    participants,
+    messages: [{ sender_name: 'A', timestamp_ms: localStamp(8, 8), photos: [{ uri }] }],
+    sourcePath: 'messages/inbox/media_upgrade',
+    messageCount: 1,
+    lastTimestamp: localStamp(8, 8),
+    lastSyncedAt: null,
+    source: 'zip',
+  });
+
+  // First import: missing relative blob
+  await importConversations({ conversations: [baseConv('photos/one.jpg')], media: [], errors: [] });
+  assert.equal((await getMessages('media_upgrade'))[0].photos[0].uri, 'photos/one.jpg');
+
+  // Second import: upgraded canonical path WITH blob -> updates URI
+  const upgradedPath = 'messages/inbox/media_upgrade/photos/one.jpg';
+  const second = await importConversations({
+    conversations: [baseConv(upgradedPath)],
+    media: [{ conversationId: 'media_upgrade', path: upgradedPath, blob: new Blob(['real']), mimeType: 'image/jpeg' }],
+    errors: [],
+  });
+  assert.equal(second.messagesImported, 0);
+  assert.equal(second.duplicates, 1);
+  assert.equal((await getMessages('media_upgrade'))[0].photos[0].uri, upgradedPath);
+  assert.equal((await getMedia('media_upgrade', upgradedPath)).size, 4);
+
+  // Third import: different path whose blob is MISSING -> keeps valid existing URI
+  const third = await importConversations({
+    conversations: [baseConv('other_prefix/photos/one.jpg')],
+    media: [],
+    errors: [],
+  });
+  assert.equal(third.messagesImported, 0);
+  assert.equal(third.duplicates, 1);
+  assert.equal((await getMessages('media_upgrade'))[0].photos[0].uri, upgradedPath);
+  assert.equal((await getMedia('media_upgrade', upgradedPath)).size, 4);
+  await deleteTestDatabase();
+});
+
+test('same-batch and cross-batch duplicate messages apply latest explicit reactions without double-importing', async () => {
+  const { importConversations, getMessages } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const base = localStamp(8, 1);
+  const filler = Array.from({ length: 2002 }, (_, i) => ({
+    sender_name: 'A',
+    timestamp_ms: base + i * 1000,
+    content: `m-${i}`,
+  }));
+  const target = {
+    sender_name: 'A',
+    timestamp_ms: base,
+    content: 'm-0',
+    reactions: [{ reaction: '😂', actor: 'B' }],
+  };
+  const sameBatchLater = {
+    sender_name: 'A',
+    timestamp_ms: base + 1000,
+    content: 'm-1',
+    reactions: [{ reaction: '🔥', actor: 'B' }],
+  };
+  filler[1] = { ...filler[1], reactions: [{ reaction: '👍', actor: 'B' }] };
+
+  const summary = await importConversations({
+    conversations: [{
+      id: 'batch_dup_react',
+      folderName: 'batch_dup_react',
+      title: 'Batch Dup React',
+      participants,
+      messages: [...filler, sameBatchLater, target],
+      sourcePath: 'messages/inbox/batch_dup_react',
+      messageCount: 2004,
+      lastTimestamp: filler.at(-1).timestamp_ms,
+      lastSyncedAt: null,
+      source: 'zip',
+    }],
+    media: [],
+    errors: [],
+  });
+
+  const stored = await getMessages('batch_dup_react');
+  assert.equal(summary.messagesImported, 2002);
+  assert.equal(summary.duplicates, 2);
+  assert.equal(stored.length, 2002);
+  assert.deepEqual(stored[0].reactions, [{ reaction: '😂', actor: 'B' }]);
+  assert.deepEqual(stored[1].reactions, [{ reaction: '🔥', actor: 'B' }]);
+  await deleteTestDatabase();
+});
+
+test('duplicate reimport preserves valid sticker_reaction.uri when replacement blob is missing and upgrades once committed', async () => {
+  const { importConversations, getMessages, getMedia } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const origSticker = 'photos/s.png';
+  const nextSticker = 'messages/inbox/sticker_upd/photos/s.png';
+  const makeConv = (uri) => ({
+    id: 'sticker_upd',
+    folderName: 'sticker_upd',
+    title: 'Sticker Update',
+    participants,
+    messages: [{
+      sender_name: 'A',
+      timestamp_ms: localStamp(8, 8),
+      content: 'hi',
+      reactions: [{ reaction: '', actor: 'B', timestamp: 100, sticker_reaction: { uri } }],
+    }],
+    sourcePath: 'messages/inbox/sticker_upd',
+    messageCount: 1,
+    lastTimestamp: localStamp(8, 8),
+    lastSyncedAt: null,
+    source: 'zip',
+  });
+
+  await importConversations({
+    conversations: [makeConv(origSticker)],
+    media: [{ conversationId: 'sticker_upd', path: origSticker, blob: new Blob(['orig']), mimeType: 'image/png' }],
+    errors: [],
+  });
+
+  // Replacement blob is missing -> must keep origSticker
+  await importConversations({ conversations: [makeConv(nextSticker)], media: [], errors: [] });
+  assert.equal((await getMessages('sticker_upd'))[0].reactions[0].sticker_reaction.uri, origSticker);
+  assert.equal((await getMedia('sticker_upd', origSticker)).size, 4);
+
+  // Replacement blob exists -> upgrades to nextSticker
+  await importConversations({
+    conversations: [makeConv(nextSticker)],
+    media: [{ conversationId: 'sticker_upd', path: nextSticker, blob: new Blob(['newer!']), mimeType: 'image/png' }],
+    errors: [],
+  });
+  assert.equal((await getMessages('sticker_upd'))[0].reactions[0].sticker_reaction.uri, nextSticker);
+  assert.equal((await getMedia('sticker_upd', nextSticker)).size, 6);
+  await deleteTestDatabase();
+});
+
+test('duplicate media candidates keep an earlier valid URI when a later duplicate points to a missing blob', async () => {
+  const { importConversations, getMessages } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const validUri = 'messages/inbox/cand_chat/photos/one.jpg';
+  const missingUri = 'other_prefix/photos/one.jpg';
+  const msgWith = (uri) => ({ sender_name: 'A', timestamp_ms: localStamp(8, 8), photos: [{ uri }] });
+
+  // Existing message with missing URI, reimported with [validUri, missingUri]
+  await importConversations({
+    conversations: [{
+      id: 'cand_chat', folderName: 'cand_chat', title: 'Cand', participants,
+      messages: [msgWith('photos/one.jpg')], sourcePath: 'messages/inbox/cand_chat',
+      messageCount: 1, lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+    }],
+    media: [], errors: [],
+  });
+  await importConversations({
+    conversations: [{
+      id: 'cand_chat', folderName: 'cand_chat', title: 'Cand', participants,
+      messages: [msgWith(validUri), msgWith(missingUri)], sourcePath: 'messages/inbox/cand_chat',
+      messageCount: 2, lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+    }],
+    media: [{ conversationId: 'cand_chat', path: validUri, blob: new Blob(['ok']), mimeType: 'image/jpeg' }],
+    errors: [],
+  });
+  assert.equal((await getMessages('cand_chat'))[0].photos[0].uri, validUri);
+
+  // New conversation with same-batch duplicates [validUri, missingUri]
+  await importConversations({
+    conversations: [{
+      id: 'cand_new', folderName: 'cand_new', title: 'Cand New', participants,
+      messages: [msgWith(validUri), msgWith(missingUri)], sourcePath: 'messages/inbox/cand_new',
+      messageCount: 2, lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+    }],
+    media: [{ conversationId: 'cand_new', path: validUri, blob: new Blob(['ok']), mimeType: 'image/jpeg' }],
+    errors: [],
+  });
+  assert.equal((await getMessages('cand_new'))[0].photos[0].uri, validUri);
+
+  // Same-batch A -> B -> A when both blobs exist picks the last duplicate (A)
+  const uriA = 'messages/inbox/cand_aba/photos/x.jpg';
+  const uriB = 'other/cand_aba/photos/x.jpg';
+  await importConversations({
+    conversations: [{
+      id: 'cand_aba', folderName: 'cand_aba', title: 'ABA', participants,
+      messages: [msgWith(uriA), msgWith(uriB), msgWith(uriA)],
+      sourcePath: 'messages/inbox/cand_aba', messageCount: 3, lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null, source: 'zip',
+    }],
+    media: [
+      { conversationId: 'cand_aba', path: uriA, blob: new Blob(['a']), mimeType: 'image/jpeg' },
+      { conversationId: 'cand_aba', path: uriB, blob: new Blob(['bb']), mimeType: 'image/jpeg' },
+    ],
+    errors: [],
+  });
+  assert.equal((await getMessages('cand_aba'))[0].photos[0].uri, uriA);
+
+  // Same-batch A -> B -> C with A and B present and C missing picks B for both photos and sticker_reaction
+  const abcA = 'messages/inbox/cand_abc/root_a/photos/1.jpg';
+  const abcB = 'messages/inbox/cand_abc/root_b/photos/1.jpg';
+  const abcC = 'messages/inbox/cand_abc/root_c/photos/1.jpg';
+  const stA = 'messages/inbox/cand_abc/root_a/photos/s.png';
+  const stB = 'messages/inbox/cand_abc/root_b/photos/s.png';
+  const stC = 'messages/inbox/cand_abc/root_c/photos/s.png';
+  const abcMsg = (photoUri, stickerUri) => ({
+    sender_name: 'A',
+    timestamp_ms: localStamp(8, 8),
+    photos: [{ uri: photoUri }],
+    reactions: [{ reaction: '', actor: 'B', timestamp: 10, sticker_reaction: { uri: stickerUri } }],
+  });
+  await importConversations({
+    conversations: [{
+      id: 'cand_abc', folderName: 'cand_abc', title: 'ABC', participants,
+      messages: [abcMsg(abcA, stA), abcMsg(abcB, stB), abcMsg(abcC, stC)],
+      sourcePath: 'messages/inbox/cand_abc', messageCount: 3, lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null, source: 'zip',
+    }],
+    media: [
+      { conversationId: 'cand_abc', path: abcA, blob: new Blob(['a']), mimeType: 'image/jpeg' },
+      { conversationId: 'cand_abc', path: abcB, blob: new Blob(['bb']), mimeType: 'image/jpeg' },
+      { conversationId: 'cand_abc', path: stA, blob: new Blob(['1']), mimeType: 'image/png' },
+      { conversationId: 'cand_abc', path: stB, blob: new Blob(['22']), mimeType: 'image/png' },
+    ],
+    errors: [],
+  });
+  const abcSaved = (await getMessages('cand_abc'))[0];
+  assert.equal(abcSaved.photos[0].uri, abcB);
+  assert.equal(abcSaved.reactions[0].sticker_reaction.uri, stB);
+
+  // Clearing reactions ([]) and adding actor C's sticker must not let actor B's stale sticker candidates overwrite C
+  const stOld = 'messages/inbox/clr_st/photos/old.png';
+  const stOther = 'messages/inbox/clr_st/photos/other.png';
+  const stNew = 'messages/inbox/clr_st/photos/new.png';
+  const stMsg = (reactions) => ({ sender_name: 'A', timestamp_ms: localStamp(8, 8), content: 'hi', reactions });
+  const seq = [
+    stMsg([{ reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: stOld } }]),
+    stMsg([{ reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: stOther } }]),
+    stMsg([]),
+    stMsg([{ reaction: '', actor: 'C', timestamp: 2, sticker_reaction: { uri: stNew } }]),
+  ];
+  const stMedia = [
+    { conversationId: 'clr_st_new', path: stOld, blob: new Blob(['o']), mimeType: 'image/png' },
+    { conversationId: 'clr_st_new', path: stOther, blob: new Blob(['x']), mimeType: 'image/png' },
+    { conversationId: 'clr_st_new', path: stNew, blob: new Blob(['n']), mimeType: 'image/png' },
+  ];
+  await importConversations({
+    conversations: [{
+      id: 'clr_st_new', folderName: 'clr_st_new', title: 'Clear Sticker New', participants,
+      messages: seq, sourcePath: 'messages/inbox/clr_st_new', messageCount: 4,
+      lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+    }],
+    media: stMedia,
+    errors: [],
+  });
+  const clrNewSaved = (await getMessages('clr_st_new'))[0];
+  assert.equal(clrNewSaved.reactions[0].actor, 'C');
+  assert.equal(clrNewSaved.reactions[0].sticker_reaction.uri, stNew);
+
+  await importConversations({
+    conversations: [{
+      id: 'clr_st_exist', folderName: 'clr_st_exist', title: 'Clear Sticker Exist', participants,
+      messages: [seq[0]], sourcePath: 'messages/inbox/clr_st_exist', messageCount: 1,
+      lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+    }],
+    media: [{ conversationId: 'clr_st_exist', path: stOld, blob: new Blob(['o']), mimeType: 'image/png' }],
+    errors: [],
+  });
+  await importConversations({
+    conversations: [{
+      id: 'clr_st_exist', folderName: 'clr_st_exist', title: 'Clear Sticker Exist', participants,
+      messages: seq, sourcePath: 'messages/inbox/clr_st_exist', messageCount: 4,
+      lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+    }],
+    media: stMedia.map((m) => ({ ...m, conversationId: 'clr_st_exist' })),
+    errors: [],
+  });
+  const clrExistSaved = (await getMessages('clr_st_exist'))[0];
+  assert.equal(clrExistSaved.reactions[0].actor, 'C');
+  assert.equal(clrExistSaved.reactions[0].sticker_reaction.uri, stNew);
+
+  // Cross-batch B -> C replacement (no []) across >2,000 messages must not leak B's sticker onto C
+  const cbBase = localStamp(8, 1);
+  const cbB = 'messages/inbox/cb_st/photos/b.png';
+  const cbC = 'messages/inbox/cb_st/photos/c.png';
+  const cbTarget = { sender_name: 'A', timestamp_ms: cbBase, content: 'target' };
+  const cbFiller = Array.from({ length: 2002 }, (_, i) => ({
+    sender_name: 'A', timestamp_ms: cbBase + (i + 1) * 1000, content: `f-${i}`,
+  }));
+  await importConversations({
+    conversations: [{
+      id: 'cb_st', folderName: 'cb_st', title: 'Cross Batch Sticker', participants,
+      messages: [cbTarget], sourcePath: 'messages/inbox/cb_st', messageCount: 1,
+      lastTimestamp: cbBase, lastSyncedAt: null, source: 'zip',
+    }],
+    media: [{ conversationId: 'cb_st', path: cbB, blob: new Blob(['b']), mimeType: 'image/png' }],
+    errors: [],
+  });
+  await importConversations({
+    conversations: [{
+      id: 'cb_st', folderName: 'cb_st', title: 'Cross Batch Sticker', participants,
+      messages: [
+        { ...cbTarget, reactions: [{ reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: cbB } }] },
+        ...cbFiller,
+        { ...cbTarget, reactions: [{ reaction: '', actor: 'C', timestamp: 2, sticker_reaction: { uri: cbC } }] },
+      ],
+      sourcePath: 'messages/inbox/cb_st', messageCount: 2004,
+      lastTimestamp: cbFiller.at(-1).timestamp_ms, lastSyncedAt: null, source: 'zip',
+    }],
+    media: [],
+    errors: [],
+  });
+  const cbSaved = (await getMessages('cb_st')).find((m) => m.content === 'target');
+  assert.equal(cbSaved.reactions[0].actor, 'C');
+  assert.equal(cbSaved.reactions[0].sticker_reaction.uri, cbC);
+
+  // Shifted [B1, B2] -> [B2] and swapped [B1, B2] -> [B2, B1] keep B2 on its own sticker, never B1's
+  const s1 = 'messages/inbox/sh_st/a/s1.png';
+  const s2 = 'messages/inbox/sh_st/a/s2.png';
+  const s2Missing = 'messages/inbox/sh_st/b/s2.png';
+  const rB1 = { reaction: '', actor: 'B1', timestamp: 1, sticker_reaction: { uri: s1 } };
+  const rB2 = { reaction: '', actor: 'B2', timestamp: 2, sticker_reaction: { uri: s2 } };
+  const rB2Miss = { reaction: '', actor: 'B2', timestamp: 2, sticker_reaction: { uri: s2Missing } };
+  const shMsg = (reactions) => ({ sender_name: 'A', timestamp_ms: localStamp(8, 8), content: 'sh', reactions });
+
+  // Shifted new message
+  await importConversations({
+    conversations: [{
+      id: 'sh_new', folderName: 'sh_new', title: 'Shift New', participants,
+      messages: [shMsg([rB1, rB2]), shMsg([rB2Miss])],
+      sourcePath: 'messages/inbox/sh_new', messageCount: 2, lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null, source: 'zip',
+    }],
+    media: [
+      { conversationId: 'sh_new', path: s1, blob: new Blob(['1']), mimeType: 'image/png' },
+      { conversationId: 'sh_new', path: s2, blob: new Blob(['2']), mimeType: 'image/png' },
+    ],
+    errors: [],
+  });
+  const shNewSaved = (await getMessages('sh_new'))[0];
+  assert.equal(shNewSaved.reactions.length, 1);
+  assert.equal(shNewSaved.reactions[0].actor, 'B2');
+  assert.equal(shNewSaved.reactions[0].sticker_reaction.uri, s2);
+
+  // Shifted and swapped existing messages
+  for (const [id, secondReactions, expectLen] of [
+    ['sh_exist', [rB2Miss], 1],
+    ['sw_exist', [rB2Miss, rB1], 2],
+  ]) {
+    await importConversations({
+      conversations: [{
+        id, folderName: id, title: id, participants,
+        messages: [shMsg([rB1, rB2])], sourcePath: `messages/inbox/${id}`,
+        messageCount: 1, lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+      }],
+      media: [
+        { conversationId: id, path: s1, blob: new Blob(['1']), mimeType: 'image/png' },
+        { conversationId: id, path: s2, blob: new Blob(['2']), mimeType: 'image/png' },
+      ],
+      errors: [],
+    });
+    await importConversations({
+      conversations: [{
+        id, folderName: id, title: id, participants,
+        messages: [shMsg([rB1, rB2]), shMsg(secondReactions)], sourcePath: `messages/inbox/${id}`,
+        messageCount: 2, lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+      }],
+      media: [],
+      errors: [],
+    });
+    const saved = (await getMessages(id))[0];
+    assert.equal(saved.reactions.length, expectLen, id);
+    assert.equal(saved.reactions[0].actor, 'B2', id);
+    assert.equal(saved.reactions[0].sticker_reaction.uri, s2, id);
+    if (expectLen === 2) {
+      assert.equal(saved.reactions[1].actor, 'B1', id);
+      assert.equal(saved.reactions[1].sticker_reaction.uri, s1, id);
+    }
+  }
+
+  // New message with same-batch duplicate followed by cross-batch replacement/shift (>2,000 messages)
+  const nbBase = localStamp(8, 2);
+  const nbA = 'messages/inbox/nb_cb/a/b.png';
+  const nbB = 'messages/inbox/nb_cb/b/b.png';
+  const nbC = 'messages/inbox/nb_cb/c/c.png';
+  const nbTarget = { sender_name: 'A', timestamp_ms: nbBase, content: 'nb-target' };
+  const nbFiller = Array.from({ length: 2001 }, (_, i) => ({
+    sender_name: 'A', timestamp_ms: nbBase + (i + 1) * 1000, content: `nf-${i}`,
+  }));
+  await importConversations({
+    conversations: [{
+      id: 'nb_cb', folderName: 'nb_cb', title: 'New Cross Batch', participants,
+      messages: [
+        { ...nbTarget, reactions: [{ reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: nbA } }] },
+        { ...nbTarget, reactions: [{ reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: nbB } }] },
+        ...nbFiller,
+        { ...nbTarget, reactions: [{ reaction: '', actor: 'C', timestamp: 2, sticker_reaction: { uri: nbC } }] },
+      ],
+      sourcePath: 'messages/inbox/nb_cb', messageCount: 2004,
+      lastTimestamp: nbFiller.at(-1).timestamp_ms, lastSyncedAt: null, source: 'zip',
+    }],
+    media: [{ conversationId: 'nb_cb', path: nbA, blob: new Blob(['a']), mimeType: 'image/png' }],
+    errors: [],
+  });
+  const nbSaved = (await getMessages('nb_cb')).find((m) => m.content === 'nb-target');
+  assert.equal(nbSaved.reactions[0].actor, 'C');
+  assert.equal(nbSaved.reactions[0].sticker_reaction.uri, nbC);
+
+  // Same actor swapping two stickers at the same timestamp with a missing replacement URI
+  const ss1 = 'messages/inbox/same_actor_sw/a/s1.png';
+  const ss2 = 'messages/inbox/same_actor_sw/a/s2.png';
+  const ss2Miss = 'messages/inbox/same_actor_sw/b/s2.png';
+  const sr1 = { reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: ss1 } };
+  const sr2 = { reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: ss2 } };
+  const sr2Miss = { reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: ss2Miss } };
+  const ssMsg = (reactions) => ({ sender_name: 'A', timestamp_ms: localStamp(8, 8), content: 'ss', reactions });
+  await importConversations({
+    conversations: [{
+      id: 'same_actor_sw', folderName: 'same_actor_sw', title: 'Same Actor Swap', participants,
+      messages: [ssMsg([sr1, sr2])], sourcePath: 'messages/inbox/same_actor_sw',
+      messageCount: 1, lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+    }],
+    media: [
+      { conversationId: 'same_actor_sw', path: ss1, blob: new Blob(['1']), mimeType: 'image/png' },
+      { conversationId: 'same_actor_sw', path: ss2, blob: new Blob(['2']), mimeType: 'image/png' },
+    ],
+    errors: [],
+  });
+  await importConversations({
+    conversations: [{
+      id: 'same_actor_sw', folderName: 'same_actor_sw', title: 'Same Actor Swap', participants,
+      messages: [ssMsg([sr1, sr2]), ssMsg([sr2Miss, sr1])], sourcePath: 'messages/inbox/same_actor_sw',
+      messageCount: 2, lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+    }],
+    media: [],
+    errors: [],
+  });
+  const ssSaved = (await getMessages('same_actor_sw'))[0];
+  assert.equal(ssSaved.reactions[0].sticker_reaction.uri, ss2);
+  assert.equal(ssSaved.reactions[1].sticker_reaction.uri, ss1);
+  await deleteTestDatabase();
+});
+
+test('non-cloneable reaction update aborts its batch transaction atomically', async () => {
+  const { importConversations, openImportSession, getMessages } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const base = localStamp(8, 8);
+  await importConversations({
+    conversations: [{
+      id: 'bad_react_tx', folderName: 'bad_react_tx', title: 'Bad React', participants,
+      messages: [{ sender_name: 'A', timestamp_ms: base, content: 'orig' }],
+      sourcePath: 'messages/inbox/bad_react_tx', messageCount: 1, lastTimestamp: base,
+      lastSyncedAt: null, source: 'zip',
+    }],
+    media: [], errors: [],
+  });
+
+  const badConv = {
+    id: 'bad_react_tx', folderName: 'bad_react_tx', title: 'Bad React', participants,
+    messages: [
+      { sender_name: 'A', timestamp_ms: base + 1000, content: 'must rollback' },
+      { sender_name: 'A', timestamp_ms: base, content: 'orig', reactions: [{ reaction: () => 'bad', actor: 'B' }] },
+    ],
+    sourcePath: 'messages/inbox/bad_react_tx', messageCount: 2, lastTimestamp: base + 1000,
+    lastSyncedAt: null, source: 'zip',
+  };
+
+  // Preserve the original DataCloneError instead of overwriting it in transaction.onerror
+  const session = await openImportSession();
+  try {
+    await assert.rejects(() => session.addMessages(badConv), (err) => err?.name === 'DataCloneError');
+  } finally {
+    session.close();
+  }
+
+  const summary = await importConversations({ conversations: [badConv], media: [], errors: [] });
+
+  const stored = await getMessages('bad_react_tx');
+  assert.equal(summary.failed, 1);
+  assert.equal(summary.messagesImported, 0);
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].content, 'orig');
+  await deleteTestDatabase();
+});
+
+test('multi-batch imports scan index.count only on first batch and saveConversation, and media batches only reconcile matching URIs', async () => {
+  const { openDB, openImportSession } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const db = await openDB();
+  const indexProto = Object.getPrototypeOf(db.transaction('messages', 'readonly').objectStore('messages').index('conversationId'));
+  const origCount = indexProto.count;
+  let countCalls = 0;
+  indexProto.count = function spyCount(...args) {
+    countCalls += 1;
+    return origCount.apply(this, args);
+  };
+
+  const storeProto = Object.getPrototypeOf(db.transaction('messages', 'readonly').objectStore('messages'));
+  const origGet = storeProto.get;
+  let messageGetCalls = 0;
+  storeProto.get = function spyGet(...args) {
+    if (this.name === 'messages') messageGetCalls += 1;
+    return origGet.apply(this, args);
+  };
+
+  try {
+    const base = localStamp(8, 1);
+    const messages = Array.from({ length: 6001 }, (_, i) => ({
+      sender_name: 'A',
+      timestamp_ms: base + i * 1000,
+      content: `m-${i}`,
+    }));
+    const conv = {
+      id: 'perf_count', folderName: 'perf_count', title: 'Perf Count', participants,
+      messages, sourcePath: 'messages/inbox/perf_count',
+      messageCount: messages.length, lastTimestamp: messages.at(-1).timestamp_ms,
+      lastSyncedAt: null, source: 'zip',
+    };
+
+    // 4 message batches + saveConversation -> only 2 index.count() calls (first batch + final save)
+    const s1 = await openImportSession();
+    try {
+      await s1.addMessages(conv);
+      await s1.saveConversation(conv);
+    } finally {
+      s1.close();
+    }
+    assert.equal(countCalls, 2);
+
+    // Reimport with 1 missing media duplicate and 3 unrelated media batches -> 0 message gets during unrelated batches
+    messageGetCalls = 0;
+    const dupConv = {
+      id: 'perf_reconcile', folderName: 'perf_reconcile', title: 'Perf Reconcile', participants,
+      messages: [{ sender_name: 'A', timestamp_ms: base, photos: [{ uri: 'photos/old.jpg' }] }],
+      sourcePath: 'messages/inbox/perf_reconcile', messageCount: 1, lastTimestamp: base, lastSyncedAt: null, source: 'zip',
+    };
+    const sInit = await openImportSession();
+    try {
+      await sInit.addMessages(dupConv);
+      await sInit.saveConversation(dupConv);
+    } finally {
+      sInit.close();
+    }
+
+    messageGetCalls = 0;
+    const s2 = await openImportSession();
+    try {
+      await s2.addMessages({
+        ...dupConv,
+        messages: [{ sender_name: 'A', timestamp_ms: base, photos: [{ uri: 'photos/missing_target.jpg' }] }],
+      });
+      for (let i = 0; i < 3; i += 1) {
+        await s2.addMedia('perf_reconcile', [
+          { conversationId: 'perf_reconcile', path: `photos/unrelated_${i}.jpg`, blob: new Blob(['u']), mimeType: 'image/jpeg' },
+        ]);
+      }
+      assert.equal(messageGetCalls, 0);
+      await s2.saveConversation(dupConv);
+      assert.equal(messageGetCalls, 0, 'saveConversation should skip missing-media message reads when mediaKeys is loaded');
+    } finally {
+      s2.close();
+    }
+  } finally {
+    indexProto.count = origCount;
+    storeProto.get = origGet;
+    await deleteTestDatabase();
+  }
 });
 
 test('packAnalyzeMessages encodes UTF-8 in a single pass with exact stats and vocabulary parity', async () => {

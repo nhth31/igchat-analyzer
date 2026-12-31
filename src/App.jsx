@@ -125,7 +125,7 @@ function FirstLaunch({ inputRef, onFile, onLoadSample, busy, summary, error, pha
   );
 }
 
-function ConversationOverview({ conversation, messages, analysisSettings, isLoadingMessages = false, currentView = 'overview', onChangeView, onOpenSidebar, onSelectDate, onSelectMessage, onOpenTranscript, onDelete }) {
+function ConversationOverview({ conversation, messages, analysisSettings, isLoadingMessages = false, busy = false, currentView = 'overview', onChangeView, onOpenSidebar, onSelectDate, onSelectMessage, onOpenTranscript, onDelete }) {
   const { lang, t, formatNumber } = useI18n();
   const participantList = conversation.participants || EMPTY_PARTICIPANTS;
   const participants = useMemo(
@@ -141,7 +141,7 @@ function ConversationOverview({ conversation, messages, analysisSettings, isLoad
 
   useEffect(() => {
     setConfirmDelete(false);
-  }, [conversation.id]);
+  }, [conversation.id, busy]);
   const participantNames = Object.keys(stats?.messageRatio || {});
 
   return (
@@ -179,11 +179,11 @@ function ConversationOverview({ conversation, messages, analysisSettings, isLoad
           {onDelete && (confirmDelete ? (
             <div className="delete-confirm" role="group" aria-label={t('app.deleteConfirmAria')}>
               <span>{t('app.deleteConfirmPrompt')}</span>
-              <button type="button" className="delete-confirm-yes" onClick={() => { setConfirmDelete(false); onDelete(conversation.id); }}>{t('common.delete')}</button>
-              <button type="button" onClick={() => setConfirmDelete(false)}>{t('common.cancel')}</button>
+              <button type="button" className="delete-confirm-yes" disabled={busy} onClick={() => { if (busy) return; setConfirmDelete(false); onDelete(conversation.id); }}>{t('common.delete')}</button>
+              <button type="button" disabled={busy} onClick={() => setConfirmDelete(false)}>{t('common.cancel')}</button>
             </div>
           ) : (
-            <button className="conversation-delete-button" type="button" onClick={() => setConfirmDelete(true)}>{t('app.deleteConversation')}</button>
+            <button className="conversation-delete-button" type="button" disabled={busy} onClick={() => setConfirmDelete(true)}>{t('app.deleteConversation')}</button>
           ))}
         </div>
       </div>
@@ -260,6 +260,7 @@ function ConversationOverview({ conversation, messages, analysisSettings, isLoad
 
 export default function App() {
   const inputRef = useRef(null);
+  const writeLockRef = useRef(false);
   const [conversations, setConversations] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -385,20 +386,26 @@ export default function App() {
     return () => { active = false; };
   }, [selectedId, messagesVersion]);
 
-  const finalizeImport = async (result) => {
-    setImportSummary(result);
+  const reloadConversations = async () => {
     const saved = await getConversations();
     setConversations(saved);
     setSelectedId((current) => current && saved.some((conversation) => conversation.id === current)
       ? current
       : saved[0]?.id || null);
     setMessagesVersion((version) => version + 1);
+  };
+
+  const finalizeImport = async (result) => {
+    setImportSummary(result);
+    await reloadConversations();
     // Ask the browser to keep this data out of automatic eviction.
     await requestPersistentStorage();
     await refreshStorageInfo();
   };
 
   const handleImport = async (file) => {
+    if (writeLockRef.current) return false;
+    writeLockRef.current = true;
     setImportError('');
     setStorageError('');
     setImportSummary(null);
@@ -411,9 +418,13 @@ export default function App() {
         onProgress: setImportProgress,
       });
       await finalizeImport(result);
+      return true;
     } catch (error) {
       setImportError(error?.message || translate(languageRef.current, 'app.errorImportFallback'));
+      await Promise.allSettled([reloadConversations(), refreshStorageInfo()]);
+      return false;
     } finally {
+      writeLockRef.current = false;
       setBusy(false);
       setPhase('');
       setImportProgress(null);
@@ -421,6 +432,8 @@ export default function App() {
   };
 
   const handleLoadSample = async () => {
+    if (writeLockRef.current) return false;
+    writeLockRef.current = true;
     setImportError('');
     setStorageError('');
     setImportSummary(null);
@@ -429,15 +442,21 @@ export default function App() {
     try {
       const result = await importConversations(createSampleDataset());
       await finalizeImport(result);
+      return true;
     } catch (error) {
       setImportError(error?.message || translate(languageRef.current, 'app.errorLoadSample'));
+      return false;
     } finally {
+      writeLockRef.current = false;
       setBusy(false);
       setPhase('');
     }
   };
 
   const handleDeleteConversation = async (conversationId) => {
+    if (writeLockRef.current) return false;
+    writeLockRef.current = true;
+    setBusy(true);
     setStorageError('');
     try {
       releaseSearchSession();
@@ -447,12 +466,20 @@ export default function App() {
       setSelectedId(saved[0]?.id || null);
       setViewerRequest(null);
       await refreshStorageInfo();
+      return true;
     } catch (error) {
       setStorageError(error?.message || translate(languageRef.current, 'app.errorDeleteConversation'));
+      return false;
+    } finally {
+      writeLockRef.current = false;
+      setBusy(false);
     }
   };
 
   const handleClearAllData = async () => {
+    if (writeLockRef.current) return false;
+    writeLockRef.current = true;
+    setBusy(true);
     setStorageError('');
     try {
       releaseSearchSession();
@@ -466,8 +493,13 @@ export default function App() {
       setQuery('');
       setViewerRequest(null);
       await refreshStorageInfo();
+      return true;
     } catch (error) {
       setStorageError(error?.message || translate(languageRef.current, 'app.errorClearAll'));
+      return false;
+    } finally {
+      writeLockRef.current = false;
+      setBusy(false);
     }
   };
 
@@ -613,6 +645,7 @@ function AppShell({
             onSelect={(id) => { setSelectedId(id); setSidebarOpen(false); setViewerRequest(null); setCurrentView('overview'); }}
             onClose={() => setSidebarOpen(false)}
             open={sidebarOpen}
+            busy={busy}
             storageInfo={storageInfo}
             onClearAll={handleClearAllData}
           />
@@ -622,6 +655,7 @@ function AppShell({
               messages={selectedMessages}
               analysisSettings={settings.analysis}
               isLoadingMessages={messagesPending}
+              busy={busy}
               currentView={currentView}
               onChangeView={setCurrentView}
               onOpenSidebar={() => setSidebarOpen(true)}
@@ -717,7 +751,7 @@ function AppShell({
           theme={theme}
           onThemeChange={handleThemeChange}
           storageInfo={storageInfo}
-          hasConversations={hasConversations}
+          busy={busy}
           onClearAll={handleClearAllData}
           onClose={() => setSettingsTab(null)}
         />
