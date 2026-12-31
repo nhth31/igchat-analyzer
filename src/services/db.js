@@ -297,13 +297,12 @@ function persistConversation(db, conversation, summary) {
     const finalize = () => {
       if (!existingDone || !countDone) return;
       const { messages: _messages, ...metadata } = conversation;
-      const fallbackCount = conversation.messageCount ?? conversation.messages?.length ?? 0;
       const record = {
         ...existing,
         ...metadata,
         title: resolveTitle(existing, conversation),
         participants: mergeParticipants(existing?.participants, conversation.participants),
-        messageCount: storedMessageCount > 0 ? storedMessageCount : fallbackCount,
+        messageCount: storedMessageCount,
         lastTimestamp: Math.max(existing?.lastTimestamp || 0, conversation.lastTimestamp || 0) || null,
         lastSyncedAt: conversation.lastSyncedAt ?? existing?.lastSyncedAt ?? null,
       };

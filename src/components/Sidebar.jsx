@@ -14,6 +14,7 @@ export default function Sidebar({
   onSelect,
   onClose,
   open = false,
+  busy = false,
   storageInfo = null,
   onClearAll,
 }) {
@@ -66,6 +67,10 @@ export default function Sidebar({
     }
     return list;
   }, [filtered, sortBy]);
+
+  useEffect(() => {
+    if (busy) setConfirmClear(false);
+  }, [busy]);
 
   useEffect(() => {
     if (sidebarRef.current) sidebarRef.current.inert = isMobile && !open;
@@ -191,11 +196,11 @@ export default function Sidebar({
             {onClearAll && (confirmClear ? (
               <div className="sidebar-clear-confirm" role="group" aria-label={t('sidebar.clearConfirmAria')}>
                 <span>{t('sidebar.clearPrompt')}</span>
-                <button type="button" className="delete-confirm-yes" onClick={() => { setConfirmClear(false); onClearAll(); }}>{t('sidebar.clearYes')}</button>
-                <button type="button" onClick={() => setConfirmClear(false)}>{t('common.cancel')}</button>
+                <button type="button" className="delete-confirm-yes" disabled={busy} onClick={() => { if (busy) return; setConfirmClear(false); onClearAll(); }}>{t('sidebar.clearYes')}</button>
+                <button type="button" disabled={busy} onClick={() => setConfirmClear(false)}>{t('common.cancel')}</button>
               </div>
             ) : (
-              <button type="button" className="sidebar-clear-button" onClick={() => setConfirmClear(true)}>{t('sidebar.clearAll')}</button>
+              <button type="button" className="sidebar-clear-button" disabled={busy} onClick={() => setConfirmClear(true)}>{t('sidebar.clearAll')}</button>
             ))}
           </div>
         </div>

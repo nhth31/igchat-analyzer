@@ -534,6 +534,32 @@ test('deleteConversation rolls back messages, media, and metadata if any delete 
   }
 });
 
+test('saveConversation stores 0 when no messages exist instead of falling back to declared count', async () => {
+  const { openImportSession, getConversations } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const session = await openImportSession();
+  try {
+    await session.saveConversation({
+      id: 'zero_real_count',
+      folderName: 'zero_real_count',
+      title: 'Zero Real Count',
+      participants: [{ name: 'A' }],
+      sourcePath: 'messages/inbox/zero_real_count',
+      messageCount: 5,
+      lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null,
+      source: 'zip',
+    });
+  } finally {
+    session.close();
+  }
+
+  const saved = (await getConversations()).find(({ id }) => id === 'zero_real_count');
+  assert.equal(saved.messageCount, 0);
+  await deleteTestDatabase();
+});
+
 test('ZIP-only and recent sync timestamps produce the supplied status labels', async () => {
   const { getSyncStatusMeta } = await import('./src/services/db.js');
   assert.equal(typeof getSyncStatusMeta, 'function');
