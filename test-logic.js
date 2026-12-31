@@ -773,6 +773,65 @@ test('zero-message conversation and duplicate-only reimport update metadata with
   await deleteTestDatabase();
 });
 
+test('a single corrupted media entry does not abort sibling media or remaining conversations', async () => {
+  const { default: JSZip } = await import('jszip');
+  const { parseMetaZipStream } = await import('./src/utils/zipParser.js');
+  const { runImportStream } = await import('./src/utils/importStreamRunner.js');
+  const { getConversations, getMediaMany } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  const archive = await makeArchive(async (zip) => {
+    zip.file('messages/inbox/chat_a/message_1.json', JSON.stringify({
+      title: 'A', participants: [{ name: 'A' }],
+      messages: [{ sender_name: 'A', timestamp_ms: 1000, content: 'hello A' }],
+    }));
+    zip.file('messages/inbox/chat_b/message_1.json', JSON.stringify({
+      title: 'B', participants: [{ name: 'B' }],
+      messages: [
+        { sender_name: 'B', timestamp_ms: 2000, photos: [{ uri: 'photos/good.jpg' }] },
+        { sender_name: 'B', timestamp_ms: 2001, photos: [{ uri: 'photos/bad.jpg' }] },
+      ],
+    }));
+    zip.file('messages/inbox/chat_b/photos/good.jpg', Uint8Array.from([1, 2, 3]));
+    zip.file('messages/inbox/chat_b/photos/bad.jpg', Uint8Array.from([4, 5, 6]));
+    zip.file('messages/inbox/chat_c/message_1.json', JSON.stringify({
+      title: 'C', participants: [{ name: 'C' }],
+      messages: [{ sender_name: 'C', timestamp_ms: 3000, content: 'hello C' }],
+    }));
+  });
+
+  const probeZip = new JSZip();
+  probeZip.file('probe.txt', 'x');
+  const zipEntryProto = Object.getPrototypeOf(probeZip.file('probe.txt'));
+  const originalAsync = zipEntryProto.async;
+  zipEntryProto.async = function failBadImage(type, ...args) {
+    if (this.name === 'messages/inbox/chat_b/photos/bad.jpg' && type === 'blob') {
+      return Promise.reject(new Error('corrupt deflate stream'));
+    }
+    return originalAsync.call(this, type, ...args);
+  };
+
+  try {
+    const summary = await runImportStream(archive, { parseStream: parseMetaZipStream });
+    const convs = await getConversations();
+    const bMedia = await getMediaMany('chat_b', ['photos/good.jpg', 'photos/bad.jpg']);
+
+    assert.deepEqual(convs.map(({ id }) => id).sort(), ['chat_a', 'chat_b', 'chat_c']);
+    assert.equal(summary.conversationsImported, 3);
+    assert.equal(summary.failed, 0);
+    assert.equal(bMedia.has('photos/good.jpg'), true);
+    assert.equal(bMedia.has('photos/bad.jpg'), false);
+    assert.equal(summary.errors.some((err) => (
+      err.category === 'media'
+      && err.conversationId === 'chat_b'
+      && err.path === 'photos/bad.jpg'
+    )), true);
+  } finally {
+    zipEntryProto.async = originalAsync;
+    await deleteTestDatabase();
+  }
+});
+
 test('ZIP-only and recent sync timestamps produce the supplied status labels', async () => {
   const { getSyncStatusMeta } = await import('./src/services/db.js');
   assert.equal(typeof getSyncStatusMeta, 'function');

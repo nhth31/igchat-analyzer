@@ -301,7 +301,7 @@ function collectMediaTasks(zip, filesByBasename, conversation, errors) {
   return tasks;
 }
 
-async function readMediaBatch(tasks, conversationId) {
+async function readMediaBatch(tasks, conversationId, errors) {
   const media = new Array(tasks.length);
   let nextIndex = 0;
   const workerCount = Math.min(MEDIA_CONCURRENCY, tasks.length);
@@ -311,16 +311,20 @@ async function readMediaBatch(tasks, conversationId) {
       const idx = nextIndex++;
       if (idx >= tasks.length) break;
       const { uri, entry, mimeType } = tasks[idx];
-      const rawBlob = await entry.async('blob');
-      const blob = rawBlob instanceof Blob && rawBlob.type === mimeType
-        ? rawBlob
-        : new Blob([rawBlob], { type: mimeType });
-      media[idx] = { conversationId, path: uri, blob, mimeType };
+      try {
+        const rawBlob = await entry.async('blob');
+        const blob = rawBlob instanceof Blob && rawBlob.type === mimeType
+          ? rawBlob
+          : new Blob([rawBlob], { type: mimeType });
+        media[idx] = { conversationId, path: uri, blob, mimeType };
+      } catch {
+        addError(errors, uri, 'media', 'Không giải nén được tệp đính kèm trong ZIP.', conversationId);
+      }
     }
   }
 
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  return media;
+  return media.filter(Boolean);
 }
 
 async function* collectMediaBatches(zip, filesByBasename, conversation, errors, limits) {
@@ -342,7 +346,7 @@ async function* collectMediaBatches(zip, filesByBasename, conversation, errors, 
       index += 1;
     }
 
-    yield readMediaBatch(chunk, conversation.id);
+    yield readMediaBatch(chunk, conversation.id, errors);
   }
 }
 
