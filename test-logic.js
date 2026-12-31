@@ -1800,6 +1800,95 @@ test('parseMetaZip reads message_requests, archived_threads, filtered_threads, a
   assert.equal(result.conversations.find((c) => c.id === 'filt_3')?.threadCategory, 'filtered_threads');
 });
 
+test('parseMetaZip keeps identical relative media paths distinct across merged inbox and e2ee_cutover folders in either order', async () => {
+  const { parseMetaZip } = await import('./src/utils/zipParser.js');
+  const { importConversations, getMedia } = await import('./src/services/db.js');
+
+  for (const cutoverFirst of [false, true]) {
+    await deleteTestDatabase();
+    const archive = await makeArchive(async (zip) => {
+      const addInbox = () => {
+        zip.file('messages/inbox/duo_99/message_1.json', JSON.stringify({
+          title: 'Merged Same Name',
+          participants: [{ name: 'An' }, { name: 'Bình' }],
+          messages: [
+            { sender_name: 'An', timestamp_ms: 2000, content: 'inbox pic', photos: [{ uri: 'photos/1.jpg' }] },
+          ],
+        }));
+        zip.file('messages/inbox/duo_99/photos/1.jpg', Uint8Array.from([1, 1, 1]));
+      };
+      const addCutover = () => {
+        zip.file('messages/e2ee_cutover/duo_99/message_1.json', JSON.stringify({
+          title: 'duo_99',
+          participants: [{ name: 'An' }, { name: 'Bình' }],
+          messages: [
+            { sender_name: 'Bình', timestamp_ms: 1000, content: 'cutover pic', photos: [{ uri: 'photos/1.jpg' }] },
+          ],
+        }));
+        zip.file('messages/e2ee_cutover/duo_99/photos/1.jpg', Uint8Array.from([9, 9, 9, 9]));
+      };
+      if (cutoverFirst) {
+        addCutover();
+        addInbox();
+      } else {
+        addInbox();
+        addCutover();
+      }
+    });
+
+    const parsed = await parseMetaZip(archive);
+    assert.equal(parsed.errors.length, 0);
+    assert.equal(parsed.media.length, 2, `expected 2 distinct media blobs (cutoverFirst=${cutoverFirst})`);
+
+    await importConversations(parsed);
+    const conv = parsed.conversations[0];
+    const cutoverMsg = conv.messages.find((m) => m.content === 'cutover pic');
+    const inboxMsg = conv.messages.find((m) => m.content === 'inbox pic');
+    assert.notEqual(cutoverMsg.photos[0].uri, inboxMsg.photos[0].uri);
+
+    const cutoverBlob = await getMedia('duo_99', cutoverMsg.photos[0].uri);
+    const inboxBlob = await getMedia('duo_99', inboxMsg.photos[0].uri);
+    assert.equal(cutoverBlob.size, 4);
+    assert.equal(inboxBlob.size, 3);
+    assert.deepEqual([...new Uint8Array(await cutoverBlob.arrayBuffer())], [9, 9, 9, 9]);
+    assert.deepEqual([...new Uint8Array(await inboxBlob.arrayBuffer())], [1, 1, 1]);
+  }
+  await deleteTestDatabase();
+});
+
+test('parseMetaZip strips wrapper root from disambiguated paths on merged wrapped archives', async () => {
+  const { parseMetaZip } = await import('./src/utils/zipParser.js');
+  const archive = await makeArchive(async (zip) => {
+    zip.file('backup_root/your_instagram_activity/messages/inbox/duo_w/message_1.json', JSON.stringify({
+      title: 'Wrapped Merged',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'A', timestamp_ms: 2000, photos: [{ uri: 'photos/1.jpg' }] },
+      ],
+    }));
+    zip.file('backup_root/your_instagram_activity/messages/inbox/duo_w/photos/1.jpg', Uint8Array.from([1, 2]));
+    zip.file('backup_root/your_instagram_activity/messages/e2ee_cutover/duo_w/message_1.json', JSON.stringify({
+      title: 'duo_w',
+      participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'B', timestamp_ms: 1000, photos: [{ uri: 'photos/1.jpg' }] },
+      ],
+    }));
+    zip.file('backup_root/your_instagram_activity/messages/e2ee_cutover/duo_w/photos/1.jpg', Uint8Array.from([3, 4, 5]));
+  });
+
+  const parsed = await parseMetaZip(archive);
+  assert.equal(parsed.errors.length, 0);
+  assert.equal(parsed.media.length, 2);
+  assert.deepEqual(
+    parsed.media.map((m) => m.path).sort(),
+    [
+      'your_instagram_activity/messages/e2ee_cutover/duo_w/photos/1.jpg',
+      'your_instagram_activity/messages/inbox/duo_w/photos/1.jpg',
+    ],
+  );
+});
+
 test('packAnalyzeMessages encodes UTF-8 in a single pass with exact stats and vocabulary parity', async () => {
   const { packAnalyzeMessages } = await import('./src/utils/wasmPack.js');
   const { initWasm, wasmCore } = await import('./src/wasm/loader.js');

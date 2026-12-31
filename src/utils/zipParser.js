@@ -199,7 +199,12 @@ function indexArchive(zip) {
   return { filesByConversation, filesByBasename };
 }
 
-async function readConversation(group, errors) {
+function stripArchiveRoot(entryPath) {
+  const match = entryPath.match(/^(.*?)((?:your_instagram_activity\/)?messages\/.*)$/i);
+  return match && match[1] ? match[2] : entryPath;
+}
+
+async function readConversation(group, zip, filesByBasename, errors) {
   const orderedEntries = group.entries.sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true }));
   const conversation = {
     id: group.folderName,
@@ -216,12 +221,34 @@ async function readConversation(group, errors) {
     source: 'zip',
   };
   const participantNames = new Set();
+  const resolvedMedia = new Map();
+  const isMerged = group.sourcePaths.length > 1;
   let validChunks = 0;
+
+  const resolveChunkMediaRef = (item, chunkFolder) => {
+    const uri = item?.uri;
+    if (typeof uri !== 'string' || !uri) return;
+    const normalizedUri = normalizePath(uri);
+    const zipEntry = resolveMediaEntry(zip, filesByBasename, [chunkFolder], uri)
+      || (isMerged ? resolveMediaEntry(zip, filesByBasename, group.sourcePaths, uri) : null);
+    if (!zipEntry) return;
+
+    let storagePath = uri;
+    if (isMerged && !/^(?:your_instagram_activity\/)?messages\//i.test(normalizedUri)) {
+      const entryPath = normalizePath(zipEntry.name);
+      const stripped = stripArchiveRoot(entryPath);
+      const existingEntry = resolvedMedia.get(stripped);
+      storagePath = existingEntry && existingEntry !== zipEntry ? entryPath : stripped;
+      item.uri = storagePath;
+    }
+    resolvedMedia.set(storagePath, zipEntry);
+  };
 
   for (const entry of orderedEntries) {
     const chunk = await readJsonEntry(entry, errors, group.folderName);
     if (!chunk) continue;
     validChunks += 1;
+    const chunkFolder = entry.name.replace(/\/message_\d+\.json$/i, '');
     if (typeof chunk.title === 'string' && chunk.title.trim() && conversation.title === group.folderName) {
       conversation.title = chunk.title.trim();
     }
@@ -244,6 +271,14 @@ async function readConversation(group, errors) {
         addError(errors, `${entry.name}#messages[${index}]`, 'message', 'Bỏ qua tin nhắn không có thời gian hợp lệ.', conversation.id);
         continue;
       }
+      for (const field of MEDIA_FIELDS) {
+        const list = rawMessage[field];
+        if (!Array.isArray(list)) continue;
+        for (const item of list) resolveChunkMediaRef(item, chunkFolder);
+      }
+      if (Array.isArray(rawMessage.reactions)) {
+        for (const reaction of rawMessage.reactions) resolveChunkMediaRef(reaction?.sticker_reaction, chunkFolder);
+      }
       rawMessage.timestamp_ms = timestamp;
       rawMessage.conversationId = conversation.id;
       conversation.messages.push(rawMessage);
@@ -255,10 +290,10 @@ async function readConversation(group, errors) {
   conversation.messages.sort((left, right) => left.timestamp_ms - right.timestamp_ms);
   conversation.messageCount = conversation.messages.length;
   conversation.lastTimestamp = conversation.messages.at(-1)?.timestamp_ms ?? null;
-  return conversation;
+  return { conversation, resolvedMedia };
 }
 
-function collectMediaTasks(zip, filesByBasename, conversation, errors) {
+function collectMediaTasks(resolvedMedia, conversation, errors) {
   const tasks = [];
   const seen = new Set();
 
@@ -268,12 +303,7 @@ function collectMediaTasks(zip, filesByBasename, conversation, errors) {
     if (seen.has(key)) return;
     seen.add(key);
 
-    const entry = resolveMediaEntry(
-      zip,
-      filesByBasename,
-      conversation.sourcePaths || conversation.sourcePath,
-      uri,
-    );
+    const entry = resolvedMedia.get(uri);
     if (!entry) {
       addError(errors, uri, 'media', 'Tệp đính kèm không có trong ZIP.', conversation.id);
       return;
@@ -327,8 +357,8 @@ async function readMediaBatch(tasks, conversationId, errors) {
   return media.filter(Boolean);
 }
 
-async function* collectMediaBatches(zip, filesByBasename, conversation, errors, limits) {
-  const tasks = collectMediaTasks(zip, filesByBasename, conversation, errors);
+async function* collectMediaBatches(resolvedMedia, conversation, errors, limits) {
+  const tasks = collectMediaTasks(resolvedMedia, conversation, errors);
   const batchSize = limits.batchSize;
   const batchBytes = limits.batchBytes;
   let index = 0;
@@ -379,12 +409,13 @@ export async function* parseMetaZipStream(source, options = {}) {
   );
 
   for (const group of grouped) {
-    const conversation = await readConversation(group, errors);
-    if (!conversation) continue;
+    const parsed = await readConversation(group, zip, filesByBasename, errors);
+    if (!parsed) continue;
+    const { conversation, resolvedMedia } = parsed;
 
     yield { type: 'conversation', conversation, totalConversations: grouped.length };
 
-    for await (const media of collectMediaBatches(zip, filesByBasename, conversation, errors, { batchSize, batchBytes })) {
+    for await (const media of collectMediaBatches(resolvedMedia, conversation, errors, { batchSize, batchBytes })) {
       if (media.length) yield { type: 'media', conversationId: conversation.id, media };
     }
 
