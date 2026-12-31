@@ -132,10 +132,11 @@ test('analyzerClient rejects asynchronously instead of throwing when Worker or p
   const client = await import('./src/services/analyzerClient.js');
   const prevWorker = globalThis.Worker;
   const sample = [{ sender_name: 'A', content: 'hi', timestamp_ms: 1700000000000 }];
+  let packReads = 0;
   const badMsg = [{
     sender_name: 'A',
     timestamp_ms: 1700000000000,
-    get content() { throw new Error('pack boom'); },
+    get content() { packReads += 1; throw new Error('pack boom'); },
   }];
 
   const expectRejected = async (fn, pattern, label) => {
@@ -147,9 +148,10 @@ test('analyzerClient rejects asynchronously instead of throwing when Worker or p
   try {
     client.resetAnalyzerWorker();
     delete globalThis.Worker;
-    await expectRejected(() => client.analyzeMessagesInWorker(sample, ['A']), /unavailable/i, 'analyze without Worker');
-    await expectRejected(() => client.ensureSearchSession(sample), /unavailable/i, 'search init without Worker');
+    await expectRejected(() => client.analyzeMessagesInWorker(badMsg, ['A']), /unavailable/i, 'analyze without Worker');
+    await expectRejected(() => client.ensureSearchSession(badMsg), /unavailable/i, 'search init without Worker');
     await expectRejected(() => client.querySearchSession(1, 'hi', {}), /unavailable/i, 'search query without Worker');
+    assert.equal(packReads, 0, 'Must not pack messages when Worker is unavailable');
 
     let ctorCalls = 0;
     globalThis.Worker = class ThrowingWorker {
@@ -158,13 +160,11 @@ test('analyzerClient rejects asynchronously instead of throwing when Worker or p
         throw new Error('ctor boom');
       }
     };
-    await expectRejected(() => client.analyzeMessagesInWorker(sample, ['A']), /ctor boom/, 'analyze ctor throw');
-    await expectRejected(() => client.ensureSearchSession(sample), /ctor boom/, 'search init ctor throw');
+    await expectRejected(() => client.analyzeMessagesInWorker(badMsg, ['A']), /ctor boom/, 'analyze ctor throw');
+    await expectRejected(() => client.ensureSearchSession(badMsg), /ctor boom/, 'search init ctor throw');
     await expectRejected(() => client.querySearchSession(1, 'hi', {}), /ctor boom/, 'search query ctor throw');
     assert.equal(ctorCalls, 3);
-
-    await expectRejected(() => client.analyzeMessagesInWorker(badMsg, ['A']), /pack boom/, 'analyze pack throw');
-    await expectRejected(() => client.ensureSearchSession(badMsg), /pack boom/, 'search init pack throw');
+    assert.equal(packReads, 0, 'Must not pack messages when Worker constructor throws');
 
     let postCalls = 0;
     globalThis.Worker = class FakeWorker {
@@ -179,10 +179,17 @@ test('analyzerClient rejects asynchronously instead of throwing when Worker or p
       terminate() {}
     };
     client.resetAnalyzerWorker();
-    await expectRejected(() => client.ensureSearchSession(sample), /post boom/, 'search init post throw');
+    await expectRejected(() => client.analyzeMessagesInWorker(badMsg, ['A']), /pack boom/, 'analyze pack throw');
+    await expectRejected(() => client.ensureSearchSession(badMsg), /pack boom/, 'search init pack throw');
+    assert.ok(packReads > 0, 'Packing runs when Worker construction succeeds');
+
+    // Trigger synchronous postMessage failure AND immediate same-turn retry without awaiting microtasks.
+    const failedSync = client.ensureSearchSession(sample);
     const first = client.ensureSearchSession(sample);
     const second = client.ensureSearchSession(sample);
+    assert.notEqual(failedSync, first, 'Synchronous postMessage failure must not be cached across same-turn retry');
     assert.equal(first, second, 'same array should reuse cached search session promise');
+    await assert.rejects(() => failedSync, /post boom/, 'search init post throw');
     const ready = await first;
     assert.equal(ready.size, 1);
     assert.equal(postCalls, 2);
@@ -858,12 +865,56 @@ test('TimelineCard reads sender counts via bySender function dataKey for special
   renderToStaticMarkup(createElement(TimelineCard, { data: [row], participants: special, onSelectDate: () => {} }));
 
   assert.equal(capturedBars.length, special.length);
+  const firstRenderDataKeys = capturedBars.map((bar) => bar.dataKey);
   for (let i = 0; i < special.length; i++) {
     assert.equal(typeof capturedBars[i].dataKey, 'function', `Expected function dataKey for ${special[i]}`);
     assert.equal(capturedBars[i].name, special[i]);
     assert.equal(capturedBars[i].dataKey(row), 2);
   }
   assert.ok(capturedTooltipContent);
+
+  // Re-rendering with the same participants array reference keeps Bar dataKey function identities stable
+  // (using a memo-caching mock React so we test the actual useMemo dependency contract).
+  const realReact = nodeRequire('react');
+  const memos = [];
+  let mIdx = 0;
+  const memoMockReact = {
+    ...realReact,
+    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+    useRef: (init) => ({ current: init }),
+    useId: () => ':r1:',
+    useEffect: () => {},
+    useMemo(fn, deps) {
+      const i = mIdx++;
+      const prev = memos[i];
+      if (prev && deps && prev.deps && deps.length === prev.deps.length && deps.every((d, idx) => Object.is(d, prev.deps[idx]))) {
+        return prev.value;
+      }
+      const value = fn();
+      memos[i] = { deps, value };
+      return value;
+    },
+  };
+  const memoBars = [];
+  const memoLoaded = { exports: {} };
+  const memoMocks = {
+    ...mocks,
+    react: memoMockReact,
+    recharts: { ...mocks.recharts, Bar: (props) => { memoBars.push(props); return null; } },
+  };
+  new Function('require', 'module', 'exports', code)((id) => memoMocks[id] || nodeRequire(id), memoLoaded, memoLoaded.exports);
+  const MemoTimelineCard = memoLoaded.exports.default;
+  mIdx = 0;
+  renderToStaticMarkup(createElement(MemoTimelineCard, { data: [row], participants: special, onSelectDate: () => {} }));
+  const firstMemoKeys = memoBars.map((bar) => bar.dataKey);
+  memoBars.length = 0;
+  mIdx = 0;
+  renderToStaticMarkup(createElement(MemoTimelineCard, { data: [row], participants: special, onSelectDate: () => {} }));
+  assert.equal(memoBars.length, firstMemoKeys.length);
+  for (let i = 0; i < firstMemoKeys.length; i++) {
+    assert.equal(memoBars[i].dataKey, firstMemoKeys[i], `Expected memoized dataKey identity for ${special[i]}`);
+  }
+  assert.equal(firstRenderDataKeys.length, special.length);
   const tooltipMarkup = renderToStaticMarkup(createElement(capturedTooltipContent.type, {
     ...capturedTooltipContent.props,
     active: true,
@@ -1557,9 +1608,12 @@ test('App tracks selected message reads by conversation/version, ignores stale r
   assert.equal(p.selectedMessages.length, 0);
   assert.match(renderShell(p), /data-viewer-count="0"/, 'True empty ready read may mount viewer');
 
-  // When no conversation is selected and no viewerRequest exists, viewer must not mount
+  // When no conversation is selected, viewer must not mount even if a stale viewerRequest lingers
   p.setSelectedId(null);
-  p.setViewerRequest(null);
+  p.setViewerRequest({ conversationId: 'A' });
   p = render();
-  assert.doesNotMatch(renderShell(p), /data-viewer-count/);
+  assert.doesNotMatch(renderShell(p), /data-viewer-count/, 'Stale viewerRequest must not mount viewer without selectedConversation');
+  p.setViewerRequest({ conversationId: undefined });
+  p = render();
+  assert.doesNotMatch(renderShell(p), /data-viewer-count/, 'Undefined viewerRequest.conversationId must not match unselected conversation');
 });

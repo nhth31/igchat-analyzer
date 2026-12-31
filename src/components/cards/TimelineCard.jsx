@@ -81,6 +81,11 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
     [data, participants, granularity, lang],
   );
 
+  const senderDataKeys = useMemo(
+    () => participants.map((name) => (row) => getSenderCount(row, name)),
+    [participants],
+  );
+
   const chartData = useMemo(() => {
     if (showZeroDays || mode === 'cumulative') return bucketedData;
     return bucketedData.filter((item) => item.daily > 0);
@@ -215,7 +220,7 @@ export default function TimelineCard({ data = [], participants = [], onSelectDat
                     {participants.map((name, index) => (
                       <Bar
                         key={name}
-                        dataKey={(row) => getSenderCount(row, name)}
+                        dataKey={senderDataKeys[index]}
                         name={name}
                         stackId="daily"
                         fill={COLORS[index % COLORS.length]}

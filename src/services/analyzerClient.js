@@ -56,7 +56,7 @@ function getSharedWorker() {
   return worker;
 }
 
-function sendWorkerRequest(type, payload, transferables = []) {
+function sendWorkerRequest(type, payload, transferables = [], onSyncError = null) {
   return new Promise((resolve, reject) => {
     let id;
     try {
@@ -66,12 +66,14 @@ function sendWorkerRequest(type, payload, transferables = []) {
       worker.postMessage({ id, type, payload }, transferables);
     } catch (error) {
       if (id !== undefined) pendingRequests.delete(id);
+      onSyncError?.(error);
       reject(error);
     }
   });
 }
 
 export async function analyzeMessagesInWorker(messages, participants, analysisOptions = null) {
+  getSharedWorker();
   const packed = packAnalyzeMessages(messages);
   return sendWorkerRequest(
     'ANALYZE_PACKED',
@@ -92,12 +94,14 @@ export function ensureSearchSession(messages) {
 
   let payload;
   try {
+    getSharedWorker();
     payload = collectSearchWorkerPayload(messages);
   } catch (error) {
     return Promise.reject(error);
   }
 
   const sessionId = nextSessionId++;
+  let syncFailed = false;
   const promise = sendWorkerRequest(
     'SEARCH_INIT',
     {
@@ -114,6 +118,7 @@ export function ensureSearchSession(messages) {
       payload.senderIds.buffer,
       payload.hasMedia.buffer,
     ],
+    () => { syncFailed = true; },
   ).catch((error) => {
     if (searchSessionCache?.sessionId === sessionId) {
       searchSessionCache = null;
@@ -121,11 +126,13 @@ export function ensureSearchSession(messages) {
     throw error;
   });
 
-  searchSessionCache = {
-    messagesRef: messages,
-    sessionId,
-    promise,
-  };
+  if (!syncFailed) {
+    searchSessionCache = {
+      messagesRef: messages,
+      sessionId,
+      promise,
+    };
+  }
   return promise;
 }
 
