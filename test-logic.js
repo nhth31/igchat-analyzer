@@ -2115,7 +2115,10 @@ test('parseMetaZip keeps canonical Meta media URIs distinct across wrapped and u
   const sameParentArchive = await makeArchive(async (zip) => {
     zip.file('backup/messages/inbox/duo_sp/message_1.json', JSON.stringify({
       title: 'Same Parent', participants: [{ name: 'A' }, { name: 'B' }],
-      messages: [{ sender_name: 'A', timestamp_ms: 1000, content: 'old', photos: [{ uri: 'messages/inbox/duo_sp/photos/1.jpg' }] }],
+      messages: [
+        { sender_name: 'A', timestamp_ms: 1000, content: 'old', photos: [{ uri: 'messages/inbox/duo_sp/photos/1.jpg' }] },
+        { sender_name: 'A', timestamp_ms: 1500, content: 'old-canon', photos: [{ uri: 'your_instagram_activity/messages/inbox/duo_sp/photos/1.jpg' }] },
+      ],
     }));
     zip.file('backup/messages/inbox/duo_sp/photos/1.jpg', Uint8Array.from([1, 2]));
     zip.file('backup/your_instagram_activity/messages/inbox/duo_sp/message_1.json', JSON.stringify({
@@ -2128,16 +2131,21 @@ test('parseMetaZip keeps canonical Meta media URIs distinct across wrapped and u
   assert.equal(sameParentParsed.errors.length, 0);
   assert.equal(sameParentParsed.media.length, 2);
   const spOldUri = sameParentParsed.conversations[0].messages.find((m) => m.content === 'old').photos[0].uri;
+  const spOldCanonUri = sameParentParsed.conversations[0].messages.find((m) => m.content === 'old-canon').photos[0].uri;
   const spNewUri = sameParentParsed.conversations[0].messages.find((m) => m.content === 'new').photos[0].uri;
   assert.notEqual(spOldUri, spNewUri);
+  assert.equal(spOldCanonUri, spOldUri);
   assert.equal(sameParentParsed.media.find((m) => m.path === spOldUri).blob.size, 2);
   assert.equal(sameParentParsed.media.find((m) => m.path === spNewUri).blob.size, 3);
 
-  // Missing your_instagram_activity/messages/ URI must not double the prefix, and missing relative URI must not hit stray file outside messages/
+  // Missing your_instagram_activity/messages/ URI must not double/drop the prefix, collide with sibling roots, or hit stray files outside messages/
   const sameParentMissArchive = await makeArchive(async (zip) => {
     zip.file('backup/messages/inbox/duo_spm/message_1.json', JSON.stringify({
       title: 'Same Parent Miss', participants: [{ name: 'A' }, { name: 'B' }],
-      messages: [{ sender_name: 'A', timestamp_ms: 1000, content: 'old' }],
+      messages: [
+        { sender_name: 'A', timestamp_ms: 1000, content: 'old' },
+        { sender_name: 'A', timestamp_ms: 1500, content: 'old-miss-canon', photos: [{ uri: 'your_instagram_activity/messages/inbox/duo_spm/photos/only-new.jpg' }] },
+      ],
     }));
     zip.file('backup/your_instagram_activity/messages/inbox/duo_spm/message_1.json', JSON.stringify({
       title: 'duo_spm', participants: [{ name: 'A' }, { name: 'B' }],
@@ -2146,17 +2154,54 @@ test('parseMetaZip keeps canonical Meta media URIs distinct across wrapped and u
         { sender_name: 'B', timestamp_ms: 3000, content: 'miss-rel', photos: [{ uri: 'photos/stray.jpg' }] },
       ],
     }));
+    zip.file('backup/your_instagram_activity/messages/inbox/duo_spm/photos/only-new.jpg', Uint8Array.from([3, 4, 5]));
     zip.file('backup/your_instagram_activity/photos/stray.jpg', Uint8Array.from([7, 7]));
   });
   const sameParentMissParsed = await parseMetaZip(sameParentMissArchive);
   const expectedMissing = 'backup/your_instagram_activity/messages/inbox/duo_spm/photos/missing.jpg';
+  const expectedOldMissing = 'backup/messages/inbox/duo_spm/photos/only-new.jpg';
   assert.equal(
     sameParentMissParsed.conversations[0].messages.find((m) => m.content === 'miss-canon').photos[0].uri,
     expectedMissing,
   );
+  assert.equal(
+    sameParentMissParsed.conversations[0].messages.find((m) => m.content === 'old-miss-canon').photos[0].uri,
+    expectedOldMissing,
+  );
   assert.equal(sameParentMissParsed.errors.some((e) => e.category === 'media' && e.path === expectedMissing), true);
+  assert.equal(sameParentMissParsed.errors.some((e) => e.category === 'media' && e.path === expectedOldMissing), true);
   assert.equal(sameParentMissParsed.media.length, 0);
   assert.equal(sameParentMissParsed.errors.some((e) => e.category === 'media' && e.path.endsWith('photos/stray.jpg')), true);
+
+  // Unwrapped old messages/ and sibling your_instagram_activity/messages/ at ZIP root
+  const unwrappedMixedArchive = await makeArchive(async (zip) => {
+    zip.file('messages/inbox/duo_uw/message_1.json', JSON.stringify({
+      title: 'Unwrapped Mixed', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [
+        { sender_name: 'A', timestamp_ms: 1000, content: 'uw-old', photos: [{ uri: 'your_instagram_activity/messages/inbox/duo_uw/photos/1.jpg' }] },
+        { sender_name: 'A', timestamp_ms: 1500, content: 'uw-old-miss', photos: [{ uri: 'your_instagram_activity/messages/inbox/duo_uw/photos/only-new.jpg' }] },
+      ],
+    }));
+    zip.file('messages/inbox/duo_uw/photos/1.jpg', Uint8Array.from([1, 2]));
+    zip.file('your_instagram_activity/messages/inbox/duo_uw/message_1.json', JSON.stringify({
+      title: 'duo_uw', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'B', timestamp_ms: 2000, content: 'uw-new', photos: [{ uri: 'your_instagram_activity/messages/inbox/duo_uw/photos/1.jpg' }] }],
+    }));
+    zip.file('your_instagram_activity/messages/inbox/duo_uw/photos/1.jpg', Uint8Array.from([3, 4, 5]));
+    zip.file('your_instagram_activity/messages/inbox/duo_uw/photos/only-new.jpg', Uint8Array.from([6, 7, 8]));
+  });
+  const unwrappedParsed = await parseMetaZip(unwrappedMixedArchive);
+  const uwOldUri = unwrappedParsed.conversations[0].messages.find((m) => m.content === 'uw-old').photos[0].uri;
+  const uwOldMissUri = unwrappedParsed.conversations[0].messages.find((m) => m.content === 'uw-old-miss').photos[0].uri;
+  const uwNewUri = unwrappedParsed.conversations[0].messages.find((m) => m.content === 'uw-new').photos[0].uri;
+  assert.equal(uwOldUri, 'messages/inbox/duo_uw/photos/1.jpg');
+  assert.equal(uwNewUri, 'your_instagram_activity/messages/inbox/duo_uw/photos/1.jpg');
+  assert.equal(uwOldMissUri, 'messages/inbox/duo_uw/photos/only-new.jpg');
+  assert.equal(unwrappedParsed.media.length, 2);
+  assert.equal(unwrappedParsed.media.find((m) => m.path === uwOldUri).blob.size, 2);
+  assert.equal(unwrappedParsed.media.find((m) => m.path === uwNewUri).blob.size, 3);
+  assert.equal(unwrappedParsed.errors.filter((e) => e.category === 'media').length, 1);
+  assert.equal(unwrappedParsed.errors[0].path, 'messages/inbox/duo_uw/photos/only-new.jpg');
 });
 
 test('reimporting duplicate messages updates explicit reactions and preserves them when omitted', async () => {
@@ -2651,7 +2696,7 @@ test('duplicate media candidates keep an earlier valid URI when a later duplicat
 });
 
 test('non-cloneable reaction update aborts its batch transaction atomically', async () => {
-  const { importConversations, getMessages } = await import('./src/services/db.js');
+  const { importConversations, openImportSession, getMessages } = await import('./src/services/db.js');
   await deleteTestDatabase();
 
   const base = localStamp(8, 8);
@@ -2665,18 +2710,25 @@ test('non-cloneable reaction update aborts its batch transaction atomically', as
     media: [], errors: [],
   });
 
-  const summary = await importConversations({
-    conversations: [{
-      id: 'bad_react_tx', folderName: 'bad_react_tx', title: 'Bad React', participants,
-      messages: [
-        { sender_name: 'A', timestamp_ms: base + 1000, content: 'must rollback' },
-        { sender_name: 'A', timestamp_ms: base, content: 'orig', reactions: [{ reaction: () => 'bad', actor: 'B' }] },
-      ],
-      sourcePath: 'messages/inbox/bad_react_tx', messageCount: 2, lastTimestamp: base + 1000,
-      lastSyncedAt: null, source: 'zip',
-    }],
-    media: [], errors: [],
-  });
+  const badConv = {
+    id: 'bad_react_tx', folderName: 'bad_react_tx', title: 'Bad React', participants,
+    messages: [
+      { sender_name: 'A', timestamp_ms: base + 1000, content: 'must rollback' },
+      { sender_name: 'A', timestamp_ms: base, content: 'orig', reactions: [{ reaction: () => 'bad', actor: 'B' }] },
+    ],
+    sourcePath: 'messages/inbox/bad_react_tx', messageCount: 2, lastTimestamp: base + 1000,
+    lastSyncedAt: null, source: 'zip',
+  };
+
+  // Preserve the original DataCloneError instead of overwriting it in transaction.onerror
+  const session = await openImportSession();
+  try {
+    await assert.rejects(() => session.addMessages(badConv), (err) => err?.name === 'DataCloneError');
+  } finally {
+    session.close();
+  }
+
+  const summary = await importConversations({ conversations: [badConv], media: [], errors: [] });
 
   const stored = await getMessages('bad_react_tx');
   assert.equal(summary.failed, 1);

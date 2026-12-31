@@ -90,7 +90,7 @@ function resolveMediaEntry(zip, filesByBasename, conversationPaths, uri) {
       const rawPrefix = getRawMessagesPrefix(normalizedFolder);
       if (rawPrefix) {
         rawPrefixDirectPaths.push(`${rawPrefix}/${strippedUri}`);
-      } else if (isBareMessagesUri) {
+      } else {
         rawPrefixDirectPaths.push(strippedUri);
       }
     }
@@ -275,11 +275,9 @@ async function readConversation(group, zip, filesByBasename, errors) {
       zipEntry = null;
     }
     if (!zipEntry) {
-      if (chunkRoot !== null && rawChunkPrefix && isCanonicalMetaPath) {
-        const suffixUri = /(?:^|\/)your_instagram_activity$/i.test(rawChunkPrefix)
-          ? normalizedUri.replace(/^your_instagram_activity\//i, '')
-          : normalizedUri;
-        item.uri = `${rawChunkPrefix}/${suffixUri}`;
+      if (chunkRoot !== null && isCanonicalMetaPath) {
+        const suffixUri = normalizedUri.replace(/^your_instagram_activity\//i, '');
+        item.uri = rawChunkPrefix ? `${rawChunkPrefix}/${suffixUri}` : suffixUri;
       }
       return;
     }

@@ -147,7 +147,7 @@ function runTransactionOnDb(db, storeNames, mode, schedule) {
       transaction.oncomplete = () => resolve(result);
       transaction.onabort = () => reject(failure || transaction.error || new Error('Giao dịch IndexedDB đã bị hủy.'));
       transaction.onerror = () => {
-        failure = transaction.error || new Error('Giao dịch IndexedDB không thành công.');
+        if (!failure) failure = transaction.error || new Error('Giao dịch IndexedDB không thành công.');
       };
       const abortWith = (error) => {
         failure = error;
