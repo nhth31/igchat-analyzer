@@ -200,15 +200,7 @@ function safePut(transaction, store, record, abortWith) {
     store.put(record);
     return true;
   } catch (error) {
-    if (abortWith) {
-      abortWith(error);
-    } else {
-      try {
-        transaction.abort();
-      } catch {
-        // Transaction may already be inactive or aborted
-      }
-    }
+    abortWith(error);
     return false;
   }
 }
@@ -393,25 +385,59 @@ function hasPendingMediaSlot(pendingMediaUpgrades, conversationId, messageId, fi
   return Boolean(pendingMediaUpgrades.get(conversationId)?.entries.get(messageId)?.get(fieldKey)?.has(index));
 }
 
+function clearStickerCandidates(pendingMediaUpgrades, conversationId, messageId, shouldDeleteIndex) {
+  const state = pendingMediaUpgrades.get(conversationId);
+  const entry = state?.entries.get(messageId);
+  const slotMap = entry?.get('sticker');
+  if (!slotMap) return;
+  for (const [index, candidates] of [...slotMap.entries()]) {
+    if (!shouldDeleteIndex(index)) continue;
+    slotMap.delete(index);
+    for (const uri of candidates) {
+      const msgSet = state.byUri.get(uri);
+      if (!msgSet) continue;
+      let stillUsed = false;
+      for (const otherSlotMap of entry.values()) {
+        for (const otherCandidates of otherSlotMap.values()) {
+          if (otherCandidates.includes(uri)) {
+            stillUsed = true;
+            break;
+          }
+        }
+        if (stillUsed) break;
+      }
+      if (!stillUsed) {
+        msgSet.delete(messageId);
+        if (msgSet.size === 0) state.byUri.delete(uri);
+      }
+    }
+  }
+  if (slotMap.size === 0) entry.delete('sticker');
+  if (entry.size === 0) state.entries.delete(messageId);
+}
+
 function mergePendingDuplicate(target, incoming, pendingMediaUpgrades, conversationId, messageId) {
   if (hasExplicitReactions(incoming)) {
     const prevReactions = Array.isArray(target.reactions) ? target.reactions : null;
-    target.reactions = incoming.reactions.map((item, i) => {
+    const keepStickerIndices = new Set();
+    const nextReactions = incoming.reactions.map((item, i) => {
       const existingStickerUri = findMatchingStickerUri(prevReactions, item, i);
       const incomingStickerUri = item?.sticker_reaction?.uri;
-      if (
-        existingStickerUri
-        && incomingStickerUri
-        && (existingStickerUri !== incomingStickerUri || hasPendingMediaSlot(pendingMediaUpgrades, conversationId, messageId, 'sticker', i))
-      ) {
-        if (existingStickerUri !== incomingStickerUri) {
-          addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, 'sticker', i, existingStickerUri);
+      if (existingStickerUri && incomingStickerUri) {
+        keepStickerIndices.add(i);
+        const hasSlot = hasPendingMediaSlot(pendingMediaUpgrades, conversationId, messageId, 'sticker', i);
+        if (existingStickerUri !== incomingStickerUri || hasSlot) {
+          if (existingStickerUri !== incomingStickerUri && !hasSlot) {
+            addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, 'sticker', i, existingStickerUri);
+          }
+          addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, 'sticker', i, incomingStickerUri);
+          return { ...item, sticker_reaction: { ...item.sticker_reaction, uri: existingStickerUri } };
         }
-        addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, 'sticker', i, incomingStickerUri);
-        return { ...item, sticker_reaction: { ...item.sticker_reaction, uri: existingStickerUri } };
       }
       return item;
     });
+    clearStickerCandidates(pendingMediaUpgrades, conversationId, messageId, (idx) => !keepStickerIndices.has(idx));
+    target.reactions = nextReactions;
   }
   for (const field of MEDIA_FIELDS) {
     const incomingList = incoming?.[field];
@@ -426,15 +452,14 @@ function mergePendingDuplicate(target, incoming, pendingMediaUpgrades, conversat
       const incomingUri = getMediaItemUri(incomingList[i]);
       if (!existingUri && incomingUri) {
         nextList[i] = incomingList[i];
-      } else if (
-        existingUri
-        && incomingUri
-        && (existingUri !== incomingUri || hasPendingMediaSlot(pendingMediaUpgrades, conversationId, messageId, field, i))
-      ) {
-        if (existingUri !== incomingUri) {
-          addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, field, i, existingUri);
+      } else if (existingUri && incomingUri) {
+        const hasSlot = hasPendingMediaSlot(pendingMediaUpgrades, conversationId, messageId, field, i);
+        if (existingUri !== incomingUri || hasSlot) {
+          if (existingUri !== incomingUri && !hasSlot) {
+            addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, field, i, existingUri);
+          }
+          addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, field, i, incomingUri);
         }
-        addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, field, i, incomingUri);
       }
     }
     target[field] = nextList;
@@ -457,6 +482,17 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
     if (existingKeys.has(id)) {
       duplicates += 1;
       if (hasExplicitReactions(message)) {
+        const prevReactions = reactionUpdates.get(id);
+        if (message.reactions.length === 0) {
+          clearStickerCandidates(pendingMediaUpgrades, conversationId, id, () => true);
+        } else if (prevReactions) {
+          clearStickerCandidates(
+            pendingMediaUpgrades,
+            conversationId,
+            id,
+            (idx) => !findMatchingStickerUri(prevReactions, message.reactions[idx], idx),
+          );
+        }
         reactionUpdates.set(id, message.reactions);
       }
       queueMessageMediaCandidates(pendingMediaUpgrades, conversationId, id, message);

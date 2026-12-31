@@ -239,9 +239,21 @@ async function readConversation(group, zip, filesByBasename, errors) {
     if (typeof uri !== 'string' || !uri) return;
     const normalizedUri = normalizePath(uri);
     const isCanonicalMetaPath = /^(?:your_instagram_activity\/)?messages\//i.test(normalizedUri);
-    const zipEntry = resolveMediaEntry(zip, filesByBasename, [chunkFolder], uri)
-      || (isMerged && isCanonicalMetaPath ? resolveMediaEntry(zip, filesByBasename, group.sourcePaths, uri) : null);
-    if (!zipEntry) return;
+    const chunkRoot = isMerged && commonArchiveRoot === null ? getArchiveRoot(chunkFolder) : null;
+    const fallbackFolders = chunkRoot !== null
+      ? group.sourcePaths.filter((p) => getArchiveRoot(p) === chunkRoot)
+      : group.sourcePaths;
+    let zipEntry = resolveMediaEntry(zip, filesByBasename, [chunkFolder], uri)
+      || (isMerged && isCanonicalMetaPath && fallbackFolders.length ? resolveMediaEntry(zip, filesByBasename, fallbackFolders, uri) : null);
+    if (zipEntry && chunkRoot !== null && getArchiveRoot(zipEntry.name) !== chunkRoot) {
+      zipEntry = null;
+    }
+    if (!zipEntry) {
+      if (chunkRoot && isCanonicalMetaPath) {
+        item.uri = `${chunkRoot}/${normalizedUri}`;
+      }
+      return;
+    }
 
     let storagePath = uri;
     if (isMerged && (!isCanonicalMetaPath || commonArchiveRoot === null)) {

@@ -1980,6 +1980,31 @@ test('parseMetaZip keeps canonical Meta media URIs distinct across wrapped and u
   const unwrappedBlob = parsed.media.find((m) => m.path === unwrappedMsg.photos[0].uri)?.blob;
   assert.equal(wrappedBlob.size, 2);
   assert.equal(unwrappedBlob.size, 3);
+
+  // Mixed roots with missing canonical file in either root must report a media error instead of cross-matching
+  for (const missingWrapped of [true, false]) {
+    const missArchive = await makeArchive(async (zip) => {
+      zip.file('backup_root/messages/inbox/duo_cmiss/message_1.json', JSON.stringify({
+        title: 'Mixed Missing',
+        participants: [{ name: 'A' }, { name: 'B' }],
+        messages: [
+          { sender_name: 'A', timestamp_ms: 1000, content: 'wrapped', photos: [{ uri: 'messages/inbox/duo_cmiss/photos/1.jpg' }] },
+        ],
+      }));
+      if (!missingWrapped) zip.file('backup_root/messages/inbox/duo_cmiss/photos/1.jpg', Uint8Array.from([1, 2]));
+      zip.file('messages/inbox/duo_cmiss/message_1.json', JSON.stringify({
+        title: 'duo_cmiss',
+        participants: [{ name: 'A' }, { name: 'B' }],
+        messages: [
+          { sender_name: 'B', timestamp_ms: 2000, content: 'unwrapped', photos: [{ uri: 'messages/inbox/duo_cmiss/photos/1.jpg' }] },
+        ],
+      }));
+      if (missingWrapped) zip.file('messages/inbox/duo_cmiss/photos/1.jpg', Uint8Array.from([3, 4, 5]));
+    });
+    const missParsed = await parseMetaZip(missArchive);
+    assert.equal(missParsed.media.length, 1, `missingWrapped=${missingWrapped}`);
+    assert.equal(missParsed.errors.some((e) => e.category === 'media'), true, `missingWrapped=${missingWrapped}`);
+  }
 });
 
 test('reimporting duplicate messages updates explicit reactions and preserves them when omitted', async () => {
@@ -2227,6 +2252,89 @@ test('duplicate media candidates keep an earlier valid URI when a later duplicat
     errors: [],
   });
   assert.equal((await getMessages('cand_aba'))[0].photos[0].uri, uriA);
+
+  // Same-batch A -> B -> C with A and B present and C missing picks B for both photos and sticker_reaction
+  const abcA = 'messages/inbox/cand_abc/root_a/photos/1.jpg';
+  const abcB = 'messages/inbox/cand_abc/root_b/photos/1.jpg';
+  const abcC = 'messages/inbox/cand_abc/root_c/photos/1.jpg';
+  const stA = 'messages/inbox/cand_abc/root_a/photos/s.png';
+  const stB = 'messages/inbox/cand_abc/root_b/photos/s.png';
+  const stC = 'messages/inbox/cand_abc/root_c/photos/s.png';
+  const abcMsg = (photoUri, stickerUri) => ({
+    sender_name: 'A',
+    timestamp_ms: localStamp(8, 8),
+    photos: [{ uri: photoUri }],
+    reactions: [{ reaction: '', actor: 'B', timestamp: 10, sticker_reaction: { uri: stickerUri } }],
+  });
+  await importConversations({
+    conversations: [{
+      id: 'cand_abc', folderName: 'cand_abc', title: 'ABC', participants,
+      messages: [abcMsg(abcA, stA), abcMsg(abcB, stB), abcMsg(abcC, stC)],
+      sourcePath: 'messages/inbox/cand_abc', messageCount: 3, lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null, source: 'zip',
+    }],
+    media: [
+      { conversationId: 'cand_abc', path: abcA, blob: new Blob(['a']), mimeType: 'image/jpeg' },
+      { conversationId: 'cand_abc', path: abcB, blob: new Blob(['bb']), mimeType: 'image/jpeg' },
+      { conversationId: 'cand_abc', path: stA, blob: new Blob(['1']), mimeType: 'image/png' },
+      { conversationId: 'cand_abc', path: stB, blob: new Blob(['22']), mimeType: 'image/png' },
+    ],
+    errors: [],
+  });
+  const abcSaved = (await getMessages('cand_abc'))[0];
+  assert.equal(abcSaved.photos[0].uri, abcB);
+  assert.equal(abcSaved.reactions[0].sticker_reaction.uri, stB);
+
+  // Clearing reactions ([]) and adding actor C's sticker must not let actor B's stale sticker candidates overwrite C
+  const stOld = 'messages/inbox/clr_st/photos/old.png';
+  const stOther = 'messages/inbox/clr_st/photos/other.png';
+  const stNew = 'messages/inbox/clr_st/photos/new.png';
+  const stMsg = (reactions) => ({ sender_name: 'A', timestamp_ms: localStamp(8, 8), content: 'hi', reactions });
+  const seq = [
+    stMsg([{ reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: stOld } }]),
+    stMsg([{ reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: stOther } }]),
+    stMsg([]),
+    stMsg([{ reaction: '', actor: 'C', timestamp: 2, sticker_reaction: { uri: stNew } }]),
+  ];
+  const stMedia = [
+    { conversationId: 'clr_st_new', path: stOld, blob: new Blob(['o']), mimeType: 'image/png' },
+    { conversationId: 'clr_st_new', path: stOther, blob: new Blob(['x']), mimeType: 'image/png' },
+    { conversationId: 'clr_st_new', path: stNew, blob: new Blob(['n']), mimeType: 'image/png' },
+  ];
+  await importConversations({
+    conversations: [{
+      id: 'clr_st_new', folderName: 'clr_st_new', title: 'Clear Sticker New', participants,
+      messages: seq, sourcePath: 'messages/inbox/clr_st_new', messageCount: 4,
+      lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+    }],
+    media: stMedia,
+    errors: [],
+  });
+  const clrNewSaved = (await getMessages('clr_st_new'))[0];
+  assert.equal(clrNewSaved.reactions[0].actor, 'C');
+  assert.equal(clrNewSaved.reactions[0].sticker_reaction.uri, stNew);
+
+  await importConversations({
+    conversations: [{
+      id: 'clr_st_exist', folderName: 'clr_st_exist', title: 'Clear Sticker Exist', participants,
+      messages: [seq[0]], sourcePath: 'messages/inbox/clr_st_exist', messageCount: 1,
+      lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+    }],
+    media: [{ conversationId: 'clr_st_exist', path: stOld, blob: new Blob(['o']), mimeType: 'image/png' }],
+    errors: [],
+  });
+  await importConversations({
+    conversations: [{
+      id: 'clr_st_exist', folderName: 'clr_st_exist', title: 'Clear Sticker Exist', participants,
+      messages: seq, sourcePath: 'messages/inbox/clr_st_exist', messageCount: 4,
+      lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+    }],
+    media: stMedia.map((m) => ({ ...m, conversationId: 'clr_st_exist' })),
+    errors: [],
+  });
+  const clrExistSaved = (await getMessages('clr_st_exist'))[0];
+  assert.equal(clrExistSaved.reactions[0].actor, 'C');
+  assert.equal(clrExistSaved.reactions[0].sticker_reaction.uri, stNew);
   await deleteTestDatabase();
 });
 

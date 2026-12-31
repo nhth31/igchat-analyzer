@@ -822,7 +822,6 @@ test('SettingsModal allows Clear All when empty and disables it while busy', asy
   const emptyMarkup = renderToStaticMarkup(createElement(SettingsModal, {
     settings: { language: 'vi', allowExternalMediaPreview: false, mediaSizes: { gif: 280, sticker: 48, image: 320, video: 360 } },
     initialTab: 'storage',
-    hasConversations: false,
     busy: false,
     onUpdateSettings: () => {},
     theme: 'dark',
@@ -836,7 +835,6 @@ test('SettingsModal allows Clear All when empty and disables it while busy', asy
   const busyMarkup = renderToStaticMarkup(createElement(SettingsModal, {
     settings: { language: 'vi', allowExternalMediaPreview: false, mediaSizes: { gif: 280, sticker: 48, image: 320, video: 360 } },
     initialTab: 'storage',
-    hasConversations: true,
     busy: true,
     onUpdateSettings: () => {},
     theme: 'dark',
