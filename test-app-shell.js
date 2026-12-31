@@ -480,7 +480,6 @@ test('SettingsModal renders tabbed sections for appearance, analysis, privacy, a
     theme: 'dark',
     onThemeChange: () => {},
     storageInfo: { usage: 2048, quota: 1048576, persisted: true },
-    hasConversations: true,
     onClearAll: () => {},
     onClose: () => {},
   };

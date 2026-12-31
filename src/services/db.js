@@ -297,13 +297,18 @@ function reactionsEqual(left, right) {
   return true;
 }
 
-function addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, fieldKey, index, uri) {
-  if (typeof uri !== 'string' || !uri) return;
+function ensurePendingState(pendingMediaUpgrades, conversationId) {
   let state = pendingMediaUpgrades.get(conversationId);
   if (!state) {
-    state = { entries: new Map(), byUri: new Map() };
+    state = { entries: new Map(), byUri: new Map(), lastReactions: new Map() };
     pendingMediaUpgrades.set(conversationId, state);
   }
+  return state;
+}
+
+function addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, fieldKey, index, uri) {
+  if (typeof uri !== 'string' || !uri) return;
+  const state = ensurePendingState(pendingMediaUpgrades, conversationId);
   let entry = state.entries.get(messageId);
   if (!entry) {
     entry = new Map();
@@ -353,7 +358,7 @@ function queueMessageMediaCandidates(pendingMediaUpgrades, conversationId, messa
   }
 }
 
-function findMatchingStickerUri(existingReactions, incomingReaction, index) {
+function findMatchingStickerMatch(existingReactions, incomingReaction, index) {
   if (!Array.isArray(existingReactions)) return null;
   const incomingUri = incomingReaction?.sticker_reaction?.uri;
   if (typeof incomingUri !== 'string' || !incomingUri) return null;
@@ -363,10 +368,11 @@ function findMatchingStickerUri(existingReactions, incomingReaction, index) {
     && atSameIndex.actor === incomingReaction.actor
     && atSameIndex.timestamp === incomingReaction.timestamp
   ) {
-    return atSameIndex.sticker_reaction.uri;
+    return { index, uri: atSameIndex.sticker_reaction.uri };
   }
   const targetBase = getMediaBaseName(incomingUri);
-  for (const candidate of existingReactions) {
+  for (let i = 0; i < existingReactions.length; i += 1) {
+    const candidate = existingReactions[i];
     const uri = candidate?.sticker_reaction?.uri;
     if (
       typeof uri === 'string'
@@ -375,25 +381,39 @@ function findMatchingStickerUri(existingReactions, incomingReaction, index) {
       && candidate.timestamp === incomingReaction.timestamp
       && getMediaBaseName(uri) === targetBase
     ) {
-      return uri;
+      return { index: i, uri };
     }
   }
   return null;
 }
 
-function hasPendingMediaSlot(pendingMediaUpgrades, conversationId, messageId, fieldKey, index) {
-  return Boolean(pendingMediaUpgrades.get(conversationId)?.entries.get(messageId)?.get(fieldKey)?.has(index));
-}
-
-function clearStickerCandidates(pendingMediaUpgrades, conversationId, messageId, shouldDeleteIndex) {
+function rebuildStickerSlots(pendingMediaUpgrades, conversationId, messageId, prevReactions, nextReactions) {
   const state = pendingMediaUpgrades.get(conversationId);
   const entry = state?.entries.get(messageId);
-  const slotMap = entry?.get('sticker');
-  if (!slotMap) return;
-  for (const [index, candidates] of [...slotMap.entries()]) {
-    if (!shouldDeleteIndex(index)) continue;
-    slotMap.delete(index);
-    for (const uri of candidates) {
+  const oldSlotMap = entry?.get('sticker');
+  const matches = nextReactions.map((item, i) => ({
+    index: i,
+    match: findMatchingStickerMatch(prevReactions, item, i),
+    hadOldSlot: Boolean(oldSlotMap?.has(i)),
+  }));
+  const matchedOldSlots = matches.map((m) => (m.match ? Boolean(oldSlotMap?.has(m.match.index)) : false));
+
+  if (oldSlotMap) {
+    const removedUris = new Set();
+    const newSlotMap = new Map();
+    for (let i = 0; i < matches.length; i += 1) {
+      const { match } = matches[i];
+      if (match && oldSlotMap.has(match.index)) {
+        newSlotMap.set(i, [...oldSlotMap.get(match.index)]);
+      }
+    }
+    for (const candidates of oldSlotMap.values()) {
+      for (const uri of candidates) removedUris.add(uri);
+    }
+    if (newSlotMap.size > 0) entry.set('sticker', newSlotMap);
+    else entry.delete('sticker');
+
+    for (const uri of removedUris) {
       const msgSet = state.byUri.get(uri);
       if (!msgSet) continue;
       let stillUsed = false;
@@ -411,33 +431,37 @@ function clearStickerCandidates(pendingMediaUpgrades, conversationId, messageId,
         if (msgSet.size === 0) state.byUri.delete(uri);
       }
     }
+    if (entry.size === 0) state.entries.delete(messageId);
   }
-  if (slotMap.size === 0) entry.delete('sticker');
-  if (entry.size === 0) state.entries.delete(messageId);
+
+  return matches.map((item, i) => ({
+    match: item.match,
+    hadOldSlot: matchedOldSlots[i],
+  }));
+}
+
+function hasPendingMediaSlot(pendingMediaUpgrades, conversationId, messageId, fieldKey, index) {
+  return Boolean(pendingMediaUpgrades.get(conversationId)?.entries.get(messageId)?.get(fieldKey)?.has(index));
 }
 
 function mergePendingDuplicate(target, incoming, pendingMediaUpgrades, conversationId, messageId) {
   if (hasExplicitReactions(incoming)) {
     const prevReactions = Array.isArray(target.reactions) ? target.reactions : null;
-    const keepStickerIndices = new Set();
-    const nextReactions = incoming.reactions.map((item, i) => {
-      const existingStickerUri = findMatchingStickerUri(prevReactions, item, i);
+    const matchInfo = rebuildStickerSlots(pendingMediaUpgrades, conversationId, messageId, prevReactions, incoming.reactions);
+    target.reactions = incoming.reactions.map((item, i) => {
+      const { match, hadOldSlot } = matchInfo[i];
       const incomingStickerUri = item?.sticker_reaction?.uri;
-      if (existingStickerUri && incomingStickerUri) {
-        keepStickerIndices.add(i);
-        const hasSlot = hasPendingMediaSlot(pendingMediaUpgrades, conversationId, messageId, 'sticker', i);
-        if (existingStickerUri !== incomingStickerUri || hasSlot) {
-          if (existingStickerUri !== incomingStickerUri && !hasSlot) {
-            addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, 'sticker', i, existingStickerUri);
+      if (match && incomingStickerUri) {
+        if (match.uri !== incomingStickerUri || hadOldSlot) {
+          if (match.uri !== incomingStickerUri && !hadOldSlot) {
+            addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, 'sticker', i, match.uri);
           }
           addMediaCandidate(pendingMediaUpgrades, conversationId, messageId, 'sticker', i, incomingStickerUri);
-          return { ...item, sticker_reaction: { ...item.sticker_reaction, uri: existingStickerUri } };
+          return { ...item, sticker_reaction: { ...item.sticker_reaction, uri: match.uri } };
         }
       }
       return item;
     });
-    clearStickerCandidates(pendingMediaUpgrades, conversationId, messageId, (idx) => !keepStickerIndices.has(idx));
-    target.reactions = nextReactions;
   }
   for (const field of MEDIA_FIELDS) {
     const incomingList = incoming?.[field];
@@ -482,17 +506,12 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
     if (existingKeys.has(id)) {
       duplicates += 1;
       if (hasExplicitReactions(message)) {
-        const prevReactions = reactionUpdates.get(id);
-        if (message.reactions.length === 0) {
-          clearStickerCandidates(pendingMediaUpgrades, conversationId, id, () => true);
-        } else if (prevReactions) {
-          clearStickerCandidates(
-            pendingMediaUpgrades,
-            conversationId,
-            id,
-            (idx) => !findMatchingStickerUri(prevReactions, message.reactions[idx], idx),
-          );
+        const state = ensurePendingState(pendingMediaUpgrades, conversationId);
+        const prevReactions = state.lastReactions.get(id);
+        if (prevReactions || message.reactions.length === 0) {
+          rebuildStickerSlots(pendingMediaUpgrades, conversationId, id, prevReactions, message.reactions);
         }
+        state.lastReactions.set(id, message.reactions);
         reactionUpdates.set(id, message.reactions);
       }
       queueMessageMediaCandidates(pendingMediaUpgrades, conversationId, id, message);
@@ -521,7 +540,7 @@ function persistMessageBatch(db, conversation, messages, existingKeys, trackedCo
         if (!existing) return;
         const stickerChecks = [];
         for (let i = 0; i < reactions.length; i += 1) {
-          const existingUri = findMatchingStickerUri(existing.reactions, reactions[i], i);
+          const existingUri = findMatchingStickerMatch(existing.reactions, reactions[i], i)?.uri;
           const incomingUri = reactions[i]?.sticker_reaction?.uri;
           if (existingUri && incomingUri && existingUri !== incomingUri) {
             stickerChecks.push({ index: i, existingUri, incomingUri });
@@ -859,8 +878,8 @@ export async function openImportSession(seedErrors = []) {
       const pending = pendingMediaUpgrades.get(conversation.id);
       if (pending?.entries.size) {
         await reconcileMediaUpgrades(db, conversation.id, pending, null, mediaKeys.get(conversation.id) || null);
-        pendingMediaUpgrades.delete(conversation.id);
       }
+      pendingMediaUpgrades.delete(conversation.id);
       await persistConversation(db, conversation, trackedConversations, summary);
     },
 

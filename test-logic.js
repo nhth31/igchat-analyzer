@@ -2335,6 +2335,105 @@ test('duplicate media candidates keep an earlier valid URI when a later duplicat
   const clrExistSaved = (await getMessages('clr_st_exist'))[0];
   assert.equal(clrExistSaved.reactions[0].actor, 'C');
   assert.equal(clrExistSaved.reactions[0].sticker_reaction.uri, stNew);
+
+  // Cross-batch B -> C replacement (no []) across >2,000 messages must not leak B's sticker onto C
+  const cbBase = localStamp(8, 1);
+  const cbB = 'messages/inbox/cb_st/photos/b.png';
+  const cbC = 'messages/inbox/cb_st/photos/c.png';
+  const cbTarget = { sender_name: 'A', timestamp_ms: cbBase, content: 'target' };
+  const cbFiller = Array.from({ length: 2002 }, (_, i) => ({
+    sender_name: 'A', timestamp_ms: cbBase + (i + 1) * 1000, content: `f-${i}`,
+  }));
+  await importConversations({
+    conversations: [{
+      id: 'cb_st', folderName: 'cb_st', title: 'Cross Batch Sticker', participants,
+      messages: [cbTarget], sourcePath: 'messages/inbox/cb_st', messageCount: 1,
+      lastTimestamp: cbBase, lastSyncedAt: null, source: 'zip',
+    }],
+    media: [{ conversationId: 'cb_st', path: cbB, blob: new Blob(['b']), mimeType: 'image/png' }],
+    errors: [],
+  });
+  await importConversations({
+    conversations: [{
+      id: 'cb_st', folderName: 'cb_st', title: 'Cross Batch Sticker', participants,
+      messages: [
+        { ...cbTarget, reactions: [{ reaction: '', actor: 'B', timestamp: 1, sticker_reaction: { uri: cbB } }] },
+        ...cbFiller,
+        { ...cbTarget, reactions: [{ reaction: '', actor: 'C', timestamp: 2, sticker_reaction: { uri: cbC } }] },
+      ],
+      sourcePath: 'messages/inbox/cb_st', messageCount: 2004,
+      lastTimestamp: cbFiller.at(-1).timestamp_ms, lastSyncedAt: null, source: 'zip',
+    }],
+    media: [],
+    errors: [],
+  });
+  const cbSaved = (await getMessages('cb_st')).find((m) => m.content === 'target');
+  assert.equal(cbSaved.reactions[0].actor, 'C');
+  assert.equal(cbSaved.reactions[0].sticker_reaction.uri, cbC);
+
+  // Shifted [B1, B2] -> [B2] and swapped [B1, B2] -> [B2, B1] keep B2 on its own sticker, never B1's
+  const s1 = 'messages/inbox/sh_st/a/s1.png';
+  const s2 = 'messages/inbox/sh_st/a/s2.png';
+  const s2Missing = 'messages/inbox/sh_st/b/s2.png';
+  const rB1 = { reaction: '', actor: 'B1', timestamp: 1, sticker_reaction: { uri: s1 } };
+  const rB2 = { reaction: '', actor: 'B2', timestamp: 2, sticker_reaction: { uri: s2 } };
+  const rB2Miss = { reaction: '', actor: 'B2', timestamp: 2, sticker_reaction: { uri: s2Missing } };
+  const shMsg = (reactions) => ({ sender_name: 'A', timestamp_ms: localStamp(8, 8), content: 'sh', reactions });
+
+  // Shifted new message
+  await importConversations({
+    conversations: [{
+      id: 'sh_new', folderName: 'sh_new', title: 'Shift New', participants,
+      messages: [shMsg([rB1, rB2]), shMsg([rB2Miss])],
+      sourcePath: 'messages/inbox/sh_new', messageCount: 2, lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null, source: 'zip',
+    }],
+    media: [
+      { conversationId: 'sh_new', path: s1, blob: new Blob(['1']), mimeType: 'image/png' },
+      { conversationId: 'sh_new', path: s2, blob: new Blob(['2']), mimeType: 'image/png' },
+    ],
+    errors: [],
+  });
+  const shNewSaved = (await getMessages('sh_new'))[0];
+  assert.equal(shNewSaved.reactions.length, 1);
+  assert.equal(shNewSaved.reactions[0].actor, 'B2');
+  assert.equal(shNewSaved.reactions[0].sticker_reaction.uri, s2);
+
+  // Shifted and swapped existing messages
+  for (const [id, secondReactions, expectLen] of [
+    ['sh_exist', [rB2Miss], 1],
+    ['sw_exist', [rB2Miss, rB1], 2],
+  ]) {
+    await importConversations({
+      conversations: [{
+        id, folderName: id, title: id, participants,
+        messages: [shMsg([rB1, rB2])], sourcePath: `messages/inbox/${id}`,
+        messageCount: 1, lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+      }],
+      media: [
+        { conversationId: id, path: s1, blob: new Blob(['1']), mimeType: 'image/png' },
+        { conversationId: id, path: s2, blob: new Blob(['2']), mimeType: 'image/png' },
+      ],
+      errors: [],
+    });
+    await importConversations({
+      conversations: [{
+        id, folderName: id, title: id, participants,
+        messages: [shMsg([rB1, rB2]), shMsg(secondReactions)], sourcePath: `messages/inbox/${id}`,
+        messageCount: 2, lastTimestamp: localStamp(8, 8), lastSyncedAt: null, source: 'zip',
+      }],
+      media: [],
+      errors: [],
+    });
+    const saved = (await getMessages(id))[0];
+    assert.equal(saved.reactions.length, expectLen, id);
+    assert.equal(saved.reactions[0].actor, 'B2', id);
+    assert.equal(saved.reactions[0].sticker_reaction.uri, s2, id);
+    if (expectLen === 2) {
+      assert.equal(saved.reactions[1].actor, 'B1', id);
+      assert.equal(saved.reactions[1].sticker_reaction.uri, s1, id);
+    }
+  }
   await deleteTestDatabase();
 });
 
