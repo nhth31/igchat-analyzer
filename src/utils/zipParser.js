@@ -60,10 +60,13 @@ function baseName(path) {
   return idx >= 0 ? path.slice(idx + 1) : path;
 }
 
-function getArchiveRoot(folderPath) {
+function getRawMessagesPrefix(folderPath) {
   const match = normalizePath(folderPath).match(ARCHIVE_ROOT_PATTERN);
-  if (!match) return '';
-  return match[1].replace(/\/+$/, '').replace(/(?:^|\/)your_instagram_activity$/i, '');
+  return match ? match[1].replace(/\/+$/, '') : '';
+}
+
+function getArchiveRoot(folderPath) {
+  return getRawMessagesPrefix(folderPath).replace(/(?:^|\/)your_instagram_activity$/i, '');
 }
 
 function resolveMediaEntry(zip, filesByBasename, conversationPaths, uri) {
@@ -74,25 +77,36 @@ function resolveMediaEntry(zip, filesByBasename, conversationPaths, uri) {
     .map((p) => normalizePath(p))
     .filter(Boolean);
   const strippedUri = normalizedUri.replace(/^your_instagram_activity\//i, '');
+  const isBareMessagesUri = strippedUri === normalizedUri && /^messages\//i.test(normalizedUri);
 
   const archiveRoots = new Set();
   const folderDirectPaths = [];
+  const rawPrefixDirectPaths = [];
   const rootDirectPaths = [];
 
   for (const normalizedFolder of folders) {
     folderDirectPaths.push(`${normalizedFolder}/${normalizedUri}`);
+    const rawPrefix = getRawMessagesPrefix(normalizedFolder);
+    if (rawPrefix) {
+      rawPrefixDirectPaths.push(`${rawPrefix}/${strippedUri}`);
+    } else if (isBareMessagesUri) {
+      rawPrefixDirectPaths.push(strippedUri);
+    }
     const archiveRoot = getArchiveRoot(normalizedFolder);
     if (archiveRoot && !archiveRoots.has(archiveRoot)) {
       archiveRoots.add(archiveRoot);
       rootDirectPaths.push(`${archiveRoot}/${normalizedUri}`);
       if (strippedUri !== normalizedUri) {
         rootDirectPaths.push(`${archiveRoot}/${strippedUri}`);
+      } else if (isBareMessagesUri) {
+        rootDirectPaths.push(`${archiveRoot}/your_instagram_activity/${normalizedUri}`);
       }
     }
   }
 
-  const directPaths = [...folderDirectPaths, ...rootDirectPaths, normalizedUri];
+  const directPaths = [...folderDirectPaths, ...rawPrefixDirectPaths, ...rootDirectPaths, normalizedUri];
   if (strippedUri !== normalizedUri) directPaths.push(strippedUri);
+  else if (isBareMessagesUri) directPaths.push(`your_instagram_activity/${normalizedUri}`);
 
   for (const candidatePath of directPaths) {
     const direct = zip.files[candidatePath];
@@ -229,9 +243,19 @@ async function readConversation(group, zip, filesByBasename, errors) {
   const participantNames = new Set();
   const resolvedMedia = new Map();
   const isMerged = group.sourcePaths.length > 1;
+  const rootFn = isMerged
+    ? (() => {
+      const strippedRoots = group.sourcePaths.map(getArchiveRoot);
+      const rawRoots = group.sourcePaths.map(getRawMessagesPrefix);
+      const hasMixedRawSameRoot = strippedRoots.some((root, i) =>
+        rawRoots.some((otherRaw, j) => strippedRoots[j] === root && otherRaw !== rawRoots[i]),
+      );
+      return hasMixedRawSameRoot ? getRawMessagesPrefix : getArchiveRoot;
+    })()
+    : getArchiveRoot;
   const commonArchiveRoot = isMerged
     ? (() => {
-      const roots = group.sourcePaths.map(getArchiveRoot);
+      const roots = group.sourcePaths.map(rootFn);
       return roots.every((root) => root === roots[0]) ? roots[0] : null;
     })()
     : null;
@@ -242,13 +266,9 @@ async function readConversation(group, zip, filesByBasename, errors) {
     if (typeof uri !== 'string' || !uri) return;
     const normalizedUri = normalizePath(uri);
     const isCanonicalMetaPath = /^(?:your_instagram_activity\/)?messages\//i.test(normalizedUri);
-    const chunkRoot = isMerged && commonArchiveRoot === null ? getArchiveRoot(chunkFolder) : null;
-    const fallbackFolders = chunkRoot !== null
-      ? group.sourcePaths.filter((p) => getArchiveRoot(p) === chunkRoot)
-      : group.sourcePaths;
-    let zipEntry = resolveMediaEntry(zip, filesByBasename, [chunkFolder], uri)
-      || (isMerged && isCanonicalMetaPath && fallbackFolders.length ? resolveMediaEntry(zip, filesByBasename, fallbackFolders, uri) : null);
-    if (zipEntry && chunkRoot !== null && getArchiveRoot(zipEntry.name) !== chunkRoot) {
+    const chunkRoot = isMerged && commonArchiveRoot === null ? rootFn(chunkFolder) : null;
+    let zipEntry = resolveMediaEntry(zip, filesByBasename, [chunkFolder], uri);
+    if (zipEntry && chunkRoot !== null && rootFn(zipEntry.name) !== chunkRoot) {
       zipEntry = null;
     }
     if (!zipEntry) {

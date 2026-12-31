@@ -2089,6 +2089,49 @@ test('parseMetaZip keeps canonical Meta media URIs distinct across wrapped and u
   );
   assert.equal(nestedMissParsed.media.length, 0);
   assert.equal(nestedMissParsed.errors.filter((e) => e.category === 'media').length, 2);
+
+  // Mixed root with backup_2 (old layout) inserted before backup_1 (your_instagram_activity layout) sharing messages/stickers_used/s1.png
+  const mixedActivityArchive = await makeArchive(async (zip) => {
+    zip.file('backup_2/messages/e2ee_cutover/duo_act/message_1.json', JSON.stringify({
+      title: 'duo_act', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'B', timestamp_ms: 1000, content: 'old', photos: [{ uri: 'messages/stickers_used/s1.png' }] }],
+    }));
+    zip.file('backup_2/messages/stickers_used/s1.png', Uint8Array.from([1, 2]));
+    zip.file('backup_1/your_instagram_activity/messages/inbox/duo_act/message_1.json', JSON.stringify({
+      title: 'Mixed Activity', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'A', timestamp_ms: 2000, content: 'new', photos: [{ uri: 'messages/stickers_used/s1.png' }] }],
+    }));
+    zip.file('backup_1/your_instagram_activity/messages/stickers_used/s1.png', Uint8Array.from([3, 4, 5]));
+  });
+  const mixedActParsed = await parseMetaZip(mixedActivityArchive);
+  assert.equal(mixedActParsed.errors.length, 0);
+  assert.equal(mixedActParsed.media.length, 2);
+  const oldActUri = mixedActParsed.conversations[0].messages.find((m) => m.content === 'old').photos[0].uri;
+  const newActUri = mixedActParsed.conversations[0].messages.find((m) => m.content === 'new').photos[0].uri;
+  assert.equal(mixedActParsed.media.find((m) => m.path === oldActUri).blob.size, 2);
+  assert.equal(mixedActParsed.media.find((m) => m.path === newActUri).blob.size, 3);
+
+  // Old messages/ and new your_instagram_activity/messages/ under one parent folder must stay distinct
+  const sameParentArchive = await makeArchive(async (zip) => {
+    zip.file('backup/messages/inbox/duo_sp/message_1.json', JSON.stringify({
+      title: 'Same Parent', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'A', timestamp_ms: 1000, content: 'old', photos: [{ uri: 'messages/inbox/duo_sp/photos/1.jpg' }] }],
+    }));
+    zip.file('backup/messages/inbox/duo_sp/photos/1.jpg', Uint8Array.from([1, 2]));
+    zip.file('backup/your_instagram_activity/messages/inbox/duo_sp/message_1.json', JSON.stringify({
+      title: 'duo_sp', participants: [{ name: 'A' }, { name: 'B' }],
+      messages: [{ sender_name: 'B', timestamp_ms: 2000, content: 'new', photos: [{ uri: 'messages/inbox/duo_sp/photos/1.jpg' }] }],
+    }));
+    zip.file('backup/your_instagram_activity/messages/inbox/duo_sp/photos/1.jpg', Uint8Array.from([3, 4, 5]));
+  });
+  const sameParentParsed = await parseMetaZip(sameParentArchive);
+  assert.equal(sameParentParsed.errors.length, 0);
+  assert.equal(sameParentParsed.media.length, 2);
+  const spOldUri = sameParentParsed.conversations[0].messages.find((m) => m.content === 'old').photos[0].uri;
+  const spNewUri = sameParentParsed.conversations[0].messages.find((m) => m.content === 'new').photos[0].uri;
+  assert.notEqual(spOldUri, spNewUri);
+  assert.equal(sameParentParsed.media.find((m) => m.path === spOldUri).blob.size, 2);
+  assert.equal(sameParentParsed.media.find((m) => m.path === spNewUri).blob.size, 3);
 });
 
 test('reimporting duplicate messages updates explicit reactions and preserves them when omitted', async () => {
