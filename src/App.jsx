@@ -21,9 +21,16 @@ import { applyLanguage, applyMediaSizeSettings, applyTheme, loadAppSettings, rea
 
 const TimelineCard = lazy(() => import('./components/cards/TimelineCard.jsx'));
 
-// Stable identity so the analyzer hook does not treat every render as a new
-// participant list (which would restart the worker computation).
+// Stable identities so hooks do not treat every render as a new array.
 const EMPTY_PARTICIPANTS = [];
+const EMPTY_MESSAGES = [];
+const IDLE_MESSAGES_STATE = Object.freeze({
+  id: null,
+  version: 0,
+  status: 'idle',
+  messages: EMPTY_MESSAGES,
+  error: '',
+});
 
 function ImportFeedback({ summary, error, phase, progress, onDismiss }) {
   const { t, formatNumber } = useI18n();
@@ -125,13 +132,9 @@ function FirstLaunch({ inputRef, onFile, onLoadSample, busy, summary, error, pha
   );
 }
 
-function ConversationOverview({ conversation, messages, analysisSettings, isLoadingMessages = false, busy = false, currentView = 'overview', onChangeView, onOpenSidebar, onSelectDate, onSelectMessage, onOpenTranscript, onDelete }) {
+function ConversationOverview({ conversation, messages, analysisSettings, isLoadingMessages = false, messagesError = '', onRetryMessages, busy = false, currentView = 'overview', onChangeView, onOpenSidebar, onSelectDate, onSelectMessage, onOpenTranscript, onDelete }) {
   const { lang, t, formatNumber } = useI18n();
   const participantList = conversation.participants || EMPTY_PARTICIPANTS;
-  const participants = useMemo(
-    () => participantList.map((item) => typeof item === 'string' ? item : item?.name).filter(Boolean),
-    [participantList],
-  );
   const date = conversation.lastTimestamp
     ? formatLongDate(conversation.lastTimestamp, lang)
     : t('app.noActivityYet');
@@ -142,7 +145,30 @@ function ConversationOverview({ conversation, messages, analysisSettings, isLoad
   useEffect(() => {
     setConfirmDelete(false);
   }, [conversation.id, busy]);
-  const participantNames = Object.keys(stats?.messageRatio || {});
+
+  // Keep participantList untouched for useAnalyzerWorker, and derive a single
+  // display list from ZIP metadata plus active senders reported by stats.
+  const participants = useMemo(() => {
+    const seen = new Set();
+    const unified = [];
+    for (const item of participantList) {
+      const name = typeof item === 'string' ? item : item?.name;
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        unified.push(name);
+      }
+    }
+    const ratio = stats?.messageRatio;
+    if (ratio && typeof ratio === 'object') {
+      for (const name of Object.keys(ratio)) {
+        if (name && !seen.has(name)) {
+          seen.add(name);
+          unified.push(name);
+        }
+      }
+    }
+    return unified;
+  }, [participantList, stats?.messageRatio]);
 
   return (
     <main className="analysis-main">
@@ -188,15 +214,28 @@ function ConversationOverview({ conversation, messages, analysisSettings, isLoad
         </div>
       </div>
 
-      {isLoadingMessages || isLoading ? (
+      {isLoadingMessages ? (
         <section className="dashboard-empty-state" role="status" aria-live="polite">
           <span className="empty-line-mark" aria-hidden="true">—</span>
-          <h2>{isLoadingMessages ? t('app.loadingMessagesTitle') : t('app.analyzingTitle')}</h2>
-          <p>
-            {isLoadingMessages
-              ? t('app.loadingMessagesDesc')
-              : t('app.analyzingDesc', { count: formatNumber(messages.length) })}
-          </p>
+          <h2>{t('app.loadingMessagesTitle')}</h2>
+          <p>{t('app.loadingMessagesDesc')}</p>
+        </section>
+      ) : messagesError ? (
+        <section className="dashboard-empty-state" role="alert" style={{ borderStyle: 'solid' }}>
+          <span className="empty-line-mark" aria-hidden="true">—</span>
+          <h2>{t('app.messagesErrorTitle')}</h2>
+          <p>{messagesError}</p>
+          {onRetryMessages && (
+            <button type="button" className="error-boundary-button" onClick={onRetryMessages}>
+              {t('app.retryLoadMessages')}
+            </button>
+          )}
+        </section>
+      ) : isLoading ? (
+        <section className="dashboard-empty-state" role="status" aria-live="polite">
+          <span className="empty-line-mark" aria-hidden="true">—</span>
+          <h2>{t('app.analyzingTitle')}</h2>
+          <p>{t('app.analyzingDesc', { count: formatNumber(messages.length) })}</p>
         </section>
       ) : stats.totalMessages ? (
         currentView === 'overview' ? (
@@ -207,11 +246,33 @@ function ConversationOverview({ conversation, messages, analysisSettings, isLoad
               analysisSettings={analysisSettings}
               onSelectDate={onSelectDate}
             />
-            <Suspense fallback={<div className="chart-loading" role="status">{t('app.timelineLoading')}</div>}>
-              <TimelineCard data={stats.timelineDaily} participants={participantNames} onSelectDate={onSelectDate} />
-            </Suspense>
+            <ErrorBoundary
+              language={lang}
+              fallback={({ error }) => (
+                <section className="timeline-card error-boundary-fallback" role="alert">
+                  <div className="error-boundary-content">
+                    <h3>{t('app.timelineErrorTitle')}</h3>
+                    <p>{t('app.timelineErrorBody')} <code>{error?.message || t('common.unknownError')}</code></p>
+                  </div>
+                  <button
+                    type="button"
+                    className="error-boundary-button"
+                    disabled={busy}
+                    onClick={() => {
+                      if (!busy && typeof window !== 'undefined') window.location.reload();
+                    }}
+                  >
+                    {t('app.reloadPage')}
+                  </button>
+                </section>
+              )}
+            >
+              <Suspense fallback={<div className="chart-loading" role="status">{t('app.timelineLoading')}</div>}>
+                <TimelineCard data={stats.timelineDaily} participants={participants} onSelectDate={onSelectDate} />
+              </Suspense>
+            </ErrorBoundary>
             <div className="secondary-analysis-grid">
-              <HabitTimeCard distribution={stats.hourlyDistribution} participants={participantNames} />
+              <HabitTimeCard distribution={stats.hourlyDistribution} participants={participants} />
               <TopWordsCard vocabulary={vocabulary} />
             </div>
             <div className="transcript-invitation">
@@ -263,9 +324,7 @@ export default function App() {
   const writeLockRef = useRef(false);
   const [conversations, setConversations] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
-  const [messages, setMessages] = useState([]);
-  const [messagesConversationId, setMessagesConversationId] = useState(null);
-  const [isLoadingMessages, setIsLoadingMessages] = useState(false);
+  const [messagesState, setMessagesState] = useState(IDLE_MESSAGES_STATE);
   const [messagesVersion, setMessagesVersion] = useState(0);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
@@ -364,27 +423,47 @@ export default function App() {
   useEffect(() => {
     let active = true;
     if (!selectedId) {
-      setMessages([]);
-      setMessagesConversationId(null);
-      setIsLoadingMessages(false);
+      setMessagesState({
+        id: null,
+        version: messagesVersion,
+        status: 'idle',
+        messages: EMPTY_MESSAGES,
+        error: '',
+      });
       return () => { active = false; };
     }
-    setIsLoadingMessages(true);
-    setStorageError('');
+    setMessagesState({
+      id: selectedId,
+      version: messagesVersion,
+      status: 'loading',
+      messages: EMPTY_MESSAGES,
+      error: '',
+    });
     getMessages(selectedId).then((stored) => {
-      if (active) {
-        setMessages(stored);
-        setMessagesConversationId(selectedId);
-        setIsLoadingMessages(false);
-      }
+      if (!active) return;
+      setMessagesState({
+        id: selectedId,
+        version: messagesVersion,
+        status: 'ready',
+        messages: Array.isArray(stored) ? stored : EMPTY_MESSAGES,
+        error: '',
+      });
     }).catch((error) => {
-      if (active) {
-        setStorageError(error?.message || translate(languageRef.current, 'app.errorReadMessages'));
-        setIsLoadingMessages(false);
-      }
+      if (!active) return;
+      setMessagesState({
+        id: selectedId,
+        version: messagesVersion,
+        status: 'error',
+        messages: EMPTY_MESSAGES,
+        error: error?.message || translate(languageRef.current, 'app.errorReadMessages'),
+      });
     });
     return () => { active = false; };
   }, [selectedId, messagesVersion]);
+
+  const handleRetryMessages = useCallback(() => {
+    setMessagesVersion((version) => version + 1);
+  }, []);
 
   const reloadConversations = async () => {
     const saved = await getConversations();
@@ -486,8 +565,7 @@ export default function App() {
       await clearAllData();
       setConversations([]);
       setSelectedId(null);
-      setMessages([]);
-      setMessagesConversationId(null);
+      setMessagesState(IDLE_MESSAGES_STATE);
       setImportSummary(null);
       setImportError('');
       setQuery('');
@@ -505,8 +583,13 @@ export default function App() {
 
 
   const hasConversations = conversations.length > 0;
-  const messagesPending = isLoadingMessages || (Boolean(selectedId) && messagesConversationId !== selectedId);
-  const selectedMessages = messagesConversationId === selectedId ? messages : [];
+  const currentReadMatches = Boolean(selectedId)
+    && messagesState.id === selectedId
+    && messagesState.version === messagesVersion;
+  const messagesPending = Boolean(selectedId) && (!currentReadMatches || messagesState.status === 'loading');
+  const messagesReady = currentReadMatches && messagesState.status === 'ready';
+  const messagesError = currentReadMatches && messagesState.status === 'error' ? messagesState.error : '';
+  const selectedMessages = messagesReady ? messagesState.messages : EMPTY_MESSAGES;
   const inputAction = hasConversations
     ? <UploadZone compact inputRef={inputRef} onFile={handleImport} busy={busy} />
     : null;
@@ -543,6 +626,9 @@ export default function App() {
         selectedMessages={selectedMessages}
         settings={settings}
         messagesPending={messagesPending}
+        messagesReady={messagesReady}
+        messagesError={messagesError}
+        onRetryMessages={handleRetryMessages}
         currentView={currentView}
         handleDeleteConversation={handleDeleteConversation}
         viewerRequest={viewerRequest}
@@ -590,6 +676,9 @@ function AppShell({
   selectedMessages,
   settings,
   messagesPending,
+  messagesReady,
+  messagesError,
+  onRetryMessages,
   currentView,
   handleDeleteConversation,
   viewerRequest,
@@ -651,10 +740,13 @@ function AppShell({
           />
           {selectedConversation && (
             <ConversationOverview
+              key={selectedConversation.id}
               conversation={selectedConversation}
               messages={selectedMessages}
               analysisSettings={settings.analysis}
               isLoadingMessages={messagesPending}
+              messagesError={messagesError}
+              onRetryMessages={onRetryMessages}
               busy={busy}
               currentView={currentView}
               onChangeView={setCurrentView}
@@ -665,7 +757,10 @@ function AppShell({
               onDelete={handleDeleteConversation}
             />
           )}
-          {viewerRequest?.conversationId === selectedConversation?.id && (
+          {Boolean(selectedConversation)
+            && Boolean(viewerRequest)
+            && viewerRequest.conversationId === selectedConversation.id
+            && messagesReady && (
             <ErrorBoundary
               language={lang}
               onReset={() => setViewerRequest(null)}

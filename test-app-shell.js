@@ -91,6 +91,12 @@ test('useAnalyzerWorker uses sync path for <= 3000 messages and async loading st
     timestamp_ms: 1700000000000 + i * 1000,
   }));
 
+  const exactThresholdMessages = Array.from({ length: WORKER_THRESHOLD }, (_, i) => ({
+    sender_name: i % 2 === 0 ? 'A' : 'B',
+    content: 'xin chào',
+    timestamp_ms: 1700000000000 + i * 1000,
+  }));
+
   const largeMessages = Array.from({ length: WORKER_THRESHOLD + 1 }, (_, i) => ({
     sender_name: i % 2 === 0 ? 'A' : 'B',
     content: 'xin chào',
@@ -104,9 +110,18 @@ test('useAnalyzerWorker uses sync path for <= 3000 messages and async loading st
     assert.match(smallMarkup, /data-loading="false"/);
     assert.match(smallMarkup, /data-total="10"/);
 
+    const exactMarkup = renderToStaticMarkup(createElement(Probe, { messages: exactThresholdMessages, participants: ['A', 'B'] }));
+    assert.match(exactMarkup, /data-loading="false"/);
+    assert.match(exactMarkup, /data-total="3000"/);
+
     const largeMarkup = renderToStaticMarkup(createElement(Probe, { messages: largeMessages, participants: ['A', 'B'] }));
     assert.match(largeMarkup, /data-loading="true"/);
     assert.match(largeMarkup, /data-total="0"/);
+
+    delete globalThis.Worker;
+    const noWorkerMarkup = renderToStaticMarkup(createElement(Probe, { messages: largeMessages, participants: ['A', 'B'] }));
+    assert.match(noWorkerMarkup, /data-loading="false"/);
+    assert.match(noWorkerMarkup, /data-total="3001"/);
   } finally {
     if (prevWorker === undefined) delete globalThis.Worker;
     else globalThis.Worker = prevWorker;
@@ -856,6 +871,23 @@ test('TimelineCard reads sender counts via bySender function dataKey for special
   }));
   assert.match(tooltipMarkup, /a\.b\[0\]: 2/);
   assert.match(tooltipMarkup, /__proto__: 2/);
+
+  // Verify mobile summary panel also reads own counts safely via bySender
+  const mobileLoaded = { exports: {} };
+  const mobileMocks = {
+    ...mocks,
+    '../../hooks/useMobileViewport.js': { __esModule: true, useIsMobile: () => true, useIsCoarsePointer: () => true },
+  };
+  new Function('require', 'module', 'exports', code)((id) => mobileMocks[id] || nodeRequire(id), mobileLoaded, mobileLoaded.exports);
+  const MobileTimelineCard = mobileLoaded.exports.default;
+  const mobileMarkup = renderToStaticMarkup(createElement(MobileTimelineCard, {
+    data: [row],
+    participants: special,
+    onSelectDate: () => {},
+  }));
+  assert.match(mobileMarkup, /timeline-selected-day-people/);
+  assert.match(mobileMarkup, /a\.b\[0\]: 2/);
+  assert.match(mobileMarkup, /__proto__: 2/);
 });
 
 test('I18nProvider renders English UI across SettingsModal and UploadZone when language is set to en', async () => {
@@ -1195,4 +1227,339 @@ test('App handleImport refreshes committed partial imports and storage info when
   assert.equal(getConversationsCalls, 1);
   assert.equal(getStorageInfoCalls, 1);
   assert.equal(states.includes('stream crashed'), true);
+});
+
+test('ConversationOverview unifies ZIP and stats participants and isolates TimelineCard errors', async () => {
+  const source = await readFile(new URL('./src/App.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const realReact = nodeRequire('react');
+  const i18nMod = await import('./src/utils/i18n.js');
+  const i18nHookMod = await import('./src/hooks/useI18n.js');
+
+  const seenProps = {};
+  let analyzerParticipants = null;
+  const capturedBoundaries = [];
+  const HealthyTimeline = (p) => {
+    seenProps.timeline = p.participants;
+    return createElement('div', { 'data-card': 'timeline' }, p.participants.join(','));
+  };
+  const MockBoundary = (props) => {
+    capturedBoundaries.push(props);
+    return props.children;
+  };
+  const mocks = {
+    react: {
+      ...realReact,
+      lazy: () => HealthyTimeline,
+      Suspense: ({ children }) => children,
+    },
+    './components/Navbar.jsx': () => null,
+    './components/Sidebar.jsx': () => null,
+    './components/UploadZone.jsx': () => null,
+    './components/MobileBottomNav.jsx': () => null,
+    './components/MessageViewerModal.jsx': () => null,
+    './components/SettingsModal.jsx': () => null,
+    './components/ErrorBoundary.jsx': MockBoundary,
+    './components/cards/OverviewStats.jsx': (p) => { seenProps.overview = p.participants; return createElement('div', { 'data-card': 'overview' }, p.participants.join(',')); },
+    './components/cards/TimelineCard.jsx': HealthyTimeline,
+    './components/cards/HabitTimeCard.jsx': (p) => { seenProps.habit = p.participants; return createElement('div', { 'data-card': 'habit' }, p.participants.join(',')); },
+    './components/cards/TopWordsCard.jsx': () => createElement('div', { 'data-card': 'words' }),
+    './components/cards/MemoriesCalendarView.jsx': () => null,
+    './services/db.js': { __esModule: true, getConversations: async () => [], getMessages: async () => [], deleteConversation: async () => ({}), clearAllData: async () => {}, getStorageInfo: async () => null, requestPersistentStorage: async () => false, importConversations: async () => ({}) },
+    './services/analyzerClient.js': { __esModule: true, releaseSearchSession: () => {} },
+    './utils/importFlow.js': { __esModule: true, importMetaZip: async () => ({}) },
+    './utils/sampleDataset.js': { __esModule: true, createSampleDataset: () => ({ conversations: [], media: [], errors: [] }) },
+    './utils/settings.js': { __esModule: true, applyLanguage: () => 'vi', applyMediaSizeSettings: () => {}, applyTheme: (t) => t, loadAppSettings: () => ({ language: 'vi', allowExternalMediaPreview: false, mediaSizes: {} }), readCurrentTheme: () => 'dark', saveAppSettings: (n) => n },
+    './utils/i18n.js': i18nMod,
+    './hooks/useI18n.js': i18nHookMod,
+    './hooks/useAnalyzerWorker.js': {
+      __esModule: true,
+      useAnalyzerWorker: (_msgs, participants) => {
+        analyzerParticipants = participants;
+        return {
+          stats: {
+            totalMessages: 2,
+            messageRatio: { Lan: 50, Nam: 50 },
+            participantStats: { Lan: { messageCount: 1, messageRatio: 50 }, Nam: { messageCount: 1, messageRatio: 50 } },
+            hourlyDistribution: { Lan: { nightOwl: 0, earlyBird: 1, afternoon: 0, evening: 0 }, Nam: { nightOwl: 0, earlyBird: 1, afternoon: 0, evening: 0 } },
+            timelineDaily: [],
+          },
+          vocabulary: { topWords: [], topEmojis: [] },
+          isLoading: false,
+        };
+      },
+    },
+    'lucide-react': { __esModule: true },
+  };
+
+  const wrappedCode = `${code}\nmodule.exports.ConversationOverview = ConversationOverview;`;
+  const loadedCo = { exports: {} };
+  new Function('require', 'module', 'exports', wrappedCode)((id) => mocks[id] || nodeRequire(id), loadedCo, loadedCo.exports);
+  const ConversationOverview = loadedCo.exports.ConversationOverview;
+  const conv = { id: 'c1', title: 'Lan & Nam', participants: [{ name: 'Lan' }], messageCount: 2, lastTimestamp: 1700000000000 };
+  const msgs = [
+    { sender_name: 'Lan', content: 'hi', timestamp_ms: 1700000000000 },
+    { sender_name: 'Nam', content: 'yo', timestamp_ms: 1700000060000 },
+    { sender_name: 'Ghost', content: 'Reacted ❤️ to your message', timestamp_ms: 1700000120000 },
+  ];
+
+  // Healthy overview: unified list across heading, OverviewStats, TimelineCard, HabitTimeCard;
+  // raw original conv.participants passed to useAnalyzerWorker.
+  const html = renderToStaticMarkup(createElement(
+    i18nHookMod.I18nProvider,
+    { language: 'vi' },
+    createElement(ConversationOverview, {
+      conversation: conv,
+      messages: msgs,
+      analysisSettings: null,
+      busy: true,
+      onOpenTranscript: () => {},
+    }),
+  ));
+
+  assert.equal(analyzerParticipants, conv.participants, 'useAnalyzerWorker must keep original participant list reference');
+  assert.deepEqual(seenProps.overview, ['Lan', 'Nam'], 'OverviewStats must include Nam and exclude Ghost');
+  assert.deepEqual(seenProps.timeline, ['Lan', 'Nam'], 'TimelineCard must include Nam and exclude Ghost');
+  assert.deepEqual(seenProps.habit, ['Lan', 'Nam'], 'HabitTimeCard must include Nam and exclude Ghost');
+  assert.match(html, /Lan · Nam/, 'Heading must show unified participants');
+  assert.doesNotMatch(html, /Ghost/, 'Reaction-only Ghost must not appear');
+  assert.match(html, /data-card="overview"/);
+  assert.match(html, /data-card="timeline"/);
+  assert.match(html, /data-card="habit"/);
+  assert.match(html, /data-card="words"/);
+
+  // Verify TimelineCard Suspense is isolated inside ErrorBoundary and test its fallback directly
+  // (React SSR does not execute componentDidCatch).
+  assert.equal(capturedBoundaries.length, 1, 'Only TimelineCard Suspense should be wrapped in ErrorBoundary in overview mode');
+  const busyBoundary = capturedBoundaries[0];
+  assert.equal(busyBoundary.children.props.children.type, HealthyTimeline);
+  const busyFallbackEl = busyBoundary.fallback({ error: new Error('chart chunk failed'), reset: () => {} });
+  const busyFallbackHtml = renderToStaticMarkup(busyFallbackEl);
+  assert.match(busyFallbackHtml, /role="alert"/, 'TimelineCard failure must render inline alert');
+  assert.match(busyFallbackHtml, /chart chunk failed/);
+  assert.match(busyFallbackHtml, /disabled=""[^>]*>Tải lại trang<\/button>/, 'Reload button must be disabled while busy');
+
+  // Verify reload button triggers window.location.reload() when idle and is blocked when busy.
+  const prevWindow = globalThis.window;
+  let reloadCalls = 0;
+  try {
+    globalThis.window = { location: { reload: () => { reloadCalls += 1; } } };
+    const busyButton = busyFallbackEl.props.children.find((el) => el?.type === 'button');
+    busyButton.props.onClick();
+    assert.equal(reloadCalls, 0, 'Must not reload while busy');
+
+    capturedBoundaries.length = 0;
+    renderToStaticMarkup(createElement(
+      i18nHookMod.I18nProvider,
+      { language: 'vi' },
+      createElement(ConversationOverview, {
+        conversation: conv,
+        messages: msgs,
+        analysisSettings: null,
+        busy: false,
+        onOpenTranscript: () => {},
+      }),
+    ));
+    const idleFallbackEl = capturedBoundaries[0].fallback({ error: new Error('chunk error'), reset: () => {} });
+    const idleFallbackHtml = renderToStaticMarkup(idleFallbackEl);
+    assert.doesNotMatch(idleFallbackHtml, /disabled=""/);
+    const idleButton = idleFallbackEl.props.children.find((el) => el?.type === 'button');
+    idleButton.props.onClick();
+    assert.equal(reloadCalls, 1, 'Reload button must invoke window.location.reload when idle');
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+  }
+
+  // Inline messagesError state stops spinner and shows Retry button.
+  let retried = 0;
+  const errHtml = renderToStaticMarkup(createElement(
+    i18nHookMod.I18nProvider,
+    { language: 'vi' },
+    createElement(ConversationOverview, {
+      conversation: conv,
+      messages: [],
+      isLoadingMessages: false,
+      messagesError: 'disk read error',
+      onRetryMessages: () => { retried += 1; },
+      onOpenTranscript: () => {},
+    }),
+  ));
+  assert.match(errHtml, /role="alert"/);
+  assert.match(errHtml, /disk read error/);
+  assert.match(errHtml, /Thử lại<\/button>/);
+  assert.equal(retried, 0);
+});
+
+test('App tracks selected message reads by conversation/version, ignores stale responses, and waits to mount viewer', async () => {
+  const source = await readFile(new URL('./src/App.jsx', import.meta.url), 'utf8');
+  const { code } = await transform(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' });
+  const loaded = { exports: {} };
+  const nodeRequire = createRequire(new URL('./package.json', import.meta.url));
+  const realReact = nodeRequire('react');
+  const i18nHookMod = await import('./src/hooks/useI18n.js');
+
+  const states = [];
+  const refs = [];
+  const effects = [];
+  let sIdx = 0;
+  let rIdx = 0;
+  let eIdx = 0;
+  const mockReact = {
+    ...realReact,
+    useState(init) {
+      const i = sIdx++;
+      if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+      return [states[i], (v) => { states[i] = typeof v === 'function' ? v(states[i]) : v; }];
+    },
+    useRef(init) {
+      const i = rIdx++;
+      if (!(i in refs)) refs[i] = { current: init };
+      return refs[i];
+    },
+    useMemo(fn) { return fn(); },
+    useCallback(fn) { return fn; },
+    useEffect(fn, deps) {
+      const i = eIdx++;
+      const prev = effects[i];
+      const changed = !prev || !deps || deps.some((d, idx) => !Object.is(d, prev.deps?.[idx]));
+      if (changed) {
+        prev?.cleanup?.();
+        effects[i] = { deps, cleanup: fn() };
+      }
+    },
+  };
+
+  const pendingReads = [];
+  const convs = [
+    { id: 'A', title: 'Chat A', participants: ['A'], messageCount: 2, lastTimestamp: 1 },
+    { id: 'B', title: 'Chat B', participants: ['B'], messageCount: 1000, lastTimestamp: 2 },
+  ];
+  const mocks = {
+    react: mockReact,
+    './components/Navbar.jsx': () => null,
+    './components/Sidebar.jsx': () => null,
+    './components/UploadZone.jsx': () => null,
+    './components/MobileBottomNav.jsx': () => null,
+    './components/MessageViewerModal.jsx': ({ messages }) => createElement('div', { 'data-viewer-count': String(messages.length) }),
+    './components/SettingsModal.jsx': () => null,
+    './components/ErrorBoundary.jsx': ({ children }) => children,
+    './components/cards/OverviewStats.jsx': () => null,
+    './components/cards/TimelineCard.jsx': () => null,
+    './components/cards/HabitTimeCard.jsx': () => null,
+    './components/cards/TopWordsCard.jsx': () => null,
+    './components/cards/MemoriesCalendarView.jsx': () => null,
+    './services/db.js': {
+      __esModule: true,
+      getConversations: async () => convs,
+      getMessages: (id) => new Promise((resolve, reject) => pendingReads.push({ id, resolve, reject })),
+      deleteConversation: async () => ({}),
+      clearAllData: async () => {},
+      getStorageInfo: async () => null,
+      requestPersistentStorage: async () => false,
+      importConversations: async () => ({}),
+    },
+    './services/analyzerClient.js': { __esModule: true, releaseSearchSession: () => {} },
+    './utils/importFlow.js': { __esModule: true, importMetaZip: async () => ({}) },
+    './utils/sampleDataset.js': { __esModule: true, createSampleDataset: () => ({ conversations: [], media: [], errors: [] }) },
+    './utils/settings.js': { __esModule: true, applyLanguage: () => 'vi', applyMediaSizeSettings: () => {}, applyTheme: (t) => t, loadAppSettings: () => ({ language: 'vi', allowExternalMediaPreview: false, mediaSizes: {} }), readCurrentTheme: () => 'dark', saveAppSettings: (n) => n },
+    './utils/i18n.js': await import('./src/utils/i18n.js'),
+    './hooks/useI18n.js': i18nHookMod,
+    './hooks/useAnalyzerWorker.js': { __esModule: true, useAnalyzerWorker: () => ({ stats: { totalMessages: 0, messageRatio: {} }, vocabulary: { topWords: [], topEmojis: [] }, isLoading: false }) },
+    'lucide-react': { __esModule: true },
+  };
+  const exportedCode = `${code}\nmodule.exports.AppShell = AppShell;`;
+  new Function('require', 'module', 'exports', exportedCode)((id) => mocks[id] || nodeRequire(id), loaded, loaded.exports);
+  const App = loaded.exports.default;
+  const AppShell = loaded.exports.AppShell;
+
+  const render = () => {
+    sIdx = 0; rIdx = 0; eIdx = 0;
+    return App().props.children.props;
+  };
+  const renderShell = (props) => renderToStaticMarkup(createElement(
+    i18nHookMod.I18nProvider,
+    { language: 'vi' },
+    createElement(AppShell, props),
+  ));
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  render();
+  await flush();
+  let p = render(); // selectedId = 'A', starts read A #0
+  assert.equal(p.selectedConversation?.id, 'A');
+  assert.equal(p.messagesPending, true);
+  assert.equal(pendingReads[0].id, 'A');
+
+  // Switch to B before A finishes, queue viewer open immediately (mobile early open)
+  p.setSelectedId('B');
+  p.setViewerRequest({ conversationId: 'B' });
+  p = render(); // starts read B #1, A #0 canceled
+  assert.equal(p.selectedConversation?.id, 'B');
+  assert.equal(p.messagesPending, true);
+  assert.equal(p.selectedMessages.length, 0);
+  assert.doesNotMatch(renderShell(p), /data-viewer-count/, 'Viewer must not mount while messages are pending');
+
+  // Stale A response must be ignored
+  pendingReads[0].resolve([{ sender_name: 'A', content: 'stale', timestamp_ms: 1 }]);
+  await flush();
+  p = render();
+  assert.equal(p.messagesPending, true);
+  assert.equal(p.selectedMessages.length, 0);
+
+  // B fails -> error state with retry (not permanent spinner), viewer still unmounted
+  pendingReads[1].reject(new Error('read failed'));
+  await flush();
+  p = render();
+  assert.equal(p.messagesPending, false, 'Failed read must stop spinning');
+  assert.equal(p.messagesError, 'read failed');
+  assert.equal(p.storageError, '', 'Per-conversation read error must stay distinct from global storageError');
+  const errHtml = renderShell(p);
+  assert.doesNotMatch(errHtml, /data-viewer-count/, 'Viewer must not mount on read error');
+  assert.match(errHtml, /role="alert"/);
+  assert.match(errHtml, /read failed/);
+
+  // Retry B -> succeeds with 1000 messages -> viewer mounts with all 1000 messages
+  p.onRetryMessages();
+  p = render();
+  assert.equal(p.messagesPending, true);
+  assert.equal(pendingReads[2].id, 'B');
+  const thousand = Array.from({ length: 1000 }, (_, i) => ({ sender_name: 'B', content: `m${i}`, timestamp_ms: 1000 + i }));
+  pendingReads[2].resolve(thousand);
+  await flush();
+  p = render();
+  assert.equal(p.messagesPending, false);
+  assert.equal(p.messagesError, '');
+  assert.equal(p.selectedMessages.length, 1000);
+  assert.match(renderShell(p), /data-viewer-count="1000"/, 'Viewer must mount once ready');
+
+  // Switch A -> B -> A quickly before either completes: stale A #3 must not satisfy latest A #5
+  p.setSelectedId('A');
+  p.setViewerRequest({ conversationId: 'A' });
+  p = render(); // starts read A #3
+  const readAStale = pendingReads[3];
+  p.setSelectedId('B');
+  p = render(); // starts read B #4, cancels A #3
+  p.setSelectedId('A');
+  p = render(); // starts read A #5, cancels B #4
+  const readACurrent = pendingReads[5];
+  readAStale.resolve([{ sender_name: 'A', content: 'stale-a', timestamp_ms: 1 }]);
+  await flush();
+  p = render();
+  assert.equal(p.messagesPending, true, 'Stale A response after A->B->A must be ignored');
+  assert.equal(p.selectedMessages.length, 0);
+  readACurrent.resolve([]); // true empty conversation is ready
+  await flush();
+  p = render();
+  assert.equal(p.messagesPending, false);
+  assert.equal(p.messagesReady, true);
+  assert.equal(p.selectedMessages.length, 0);
+  assert.match(renderShell(p), /data-viewer-count="0"/, 'True empty ready read may mount viewer');
+
+  // When no conversation is selected and no viewerRequest exists, viewer must not mount
+  p.setSelectedId(null);
+  p.setViewerRequest(null);
+  p = render();
+  assert.doesNotMatch(renderShell(p), /data-viewer-count/);
 });
