@@ -57,20 +57,21 @@ function getSharedWorker() {
 }
 
 function sendWorkerRequest(type, payload, transferables = []) {
-  const worker = getSharedWorker();
-  const id = nextRequestId++;
   return new Promise((resolve, reject) => {
-    pendingRequests.set(id, { resolve, reject });
+    let id;
     try {
+      const worker = getSharedWorker();
+      id = nextRequestId++;
+      pendingRequests.set(id, { resolve, reject });
       worker.postMessage({ id, type, payload }, transferables);
     } catch (error) {
-      pendingRequests.delete(id);
+      if (id !== undefined) pendingRequests.delete(id);
       reject(error);
     }
   });
 }
 
-export function analyzeMessagesInWorker(messages, participants, analysisOptions = null) {
+export async function analyzeMessagesInWorker(messages, participants, analysisOptions = null) {
   const packed = packAnalyzeMessages(messages);
   return sendWorkerRequest(
     'ANALYZE_PACKED',
@@ -89,8 +90,14 @@ export function ensureSearchSession(messages) {
     return searchSessionCache.promise;
   }
 
+  let payload;
+  try {
+    payload = collectSearchWorkerPayload(messages);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+
   const sessionId = nextSessionId++;
-  const payload = collectSearchWorkerPayload(messages);
   const promise = sendWorkerRequest(
     'SEARCH_INIT',
     {

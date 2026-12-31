@@ -113,6 +113,71 @@ test('useAnalyzerWorker uses sync path for <= 3000 messages and async loading st
   }
 });
 
+test('analyzerClient rejects asynchronously instead of throwing when Worker or packing fails', async () => {
+  const client = await import('./src/services/analyzerClient.js');
+  const prevWorker = globalThis.Worker;
+  const sample = [{ sender_name: 'A', content: 'hi', timestamp_ms: 1700000000000 }];
+  const badMsg = [{
+    sender_name: 'A',
+    timestamp_ms: 1700000000000,
+    get content() { throw new Error('pack boom'); },
+  }];
+
+  const expectRejected = async (fn, pattern, label) => {
+    let promise;
+    assert.doesNotThrow(() => { promise = fn(); }, `${label} must not throw synchronously`);
+    await assert.rejects(() => promise, pattern, label);
+  };
+
+  try {
+    client.resetAnalyzerWorker();
+    delete globalThis.Worker;
+    await expectRejected(() => client.analyzeMessagesInWorker(sample, ['A']), /unavailable/i, 'analyze without Worker');
+    await expectRejected(() => client.ensureSearchSession(sample), /unavailable/i, 'search init without Worker');
+    await expectRejected(() => client.querySearchSession(1, 'hi', {}), /unavailable/i, 'search query without Worker');
+
+    let ctorCalls = 0;
+    globalThis.Worker = class ThrowingWorker {
+      constructor() {
+        ctorCalls += 1;
+        throw new Error('ctor boom');
+      }
+    };
+    await expectRejected(() => client.analyzeMessagesInWorker(sample, ['A']), /ctor boom/, 'analyze ctor throw');
+    await expectRejected(() => client.ensureSearchSession(sample), /ctor boom/, 'search init ctor throw');
+    await expectRejected(() => client.querySearchSession(1, 'hi', {}), /ctor boom/, 'search query ctor throw');
+    assert.equal(ctorCalls, 3);
+
+    await expectRejected(() => client.analyzeMessagesInWorker(badMsg, ['A']), /pack boom/, 'analyze pack throw');
+    await expectRejected(() => client.ensureSearchSession(badMsg), /pack boom/, 'search init pack throw');
+
+    let postCalls = 0;
+    globalThis.Worker = class FakeWorker {
+      constructor() { this.listeners = new Map(); }
+      addEventListener(type, fn) { this.listeners.set(type, fn); }
+      postMessage(msg) {
+        postCalls += 1;
+        if (postCalls === 1) throw new Error('post boom');
+        const handler = this.listeners.get('message');
+        queueMicrotask(() => handler?.({ data: { id: msg.id, type: 'SUCCESS', result: { sessionId: msg.payload.sessionId, size: 1 } } }));
+      }
+      terminate() {}
+    };
+    client.resetAnalyzerWorker();
+    await expectRejected(() => client.ensureSearchSession(sample), /post boom/, 'search init post throw');
+    const first = client.ensureSearchSession(sample);
+    const second = client.ensureSearchSession(sample);
+    assert.equal(first, second, 'same array should reuse cached search session promise');
+    const ready = await first;
+    assert.equal(ready.size, 1);
+    assert.equal(postCalls, 2);
+  } finally {
+    client.resetAnalyzerWorker();
+    if (prevWorker === undefined) delete globalThis.Worker;
+    else globalThis.Worker = prevWorker;
+  }
+});
+
 test('analyzer.worker processes ANALYZE_ALL and SEARCH payloads with WASM/JS parity', async () => {
   const posted = [];
   const prevSelf = globalThis.self;
