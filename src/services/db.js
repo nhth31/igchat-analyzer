@@ -491,33 +491,32 @@ export async function getMediaMany(conversationId, paths = []) {
   return found;
 }
 
-async function deleteByIndex(db, storeName, indexName, value) {
-  const counts = { deleted: 0 };
-  await runTransactionOnDb(db, storeName, 'readwrite', (transaction) => {
-    const store = transaction.objectStore(storeName);
-    const request = store.index(indexName).openKeyCursor(IDBKeyRange.only(value));
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return;
-      store.delete(cursor.primaryKey);
-      counts.deleted += 1;
-      cursor.continue();
-    };
-    return counts;
-  });
-  return counts.deleted;
+function deleteIndexRecords(store, indexName, value, onDelete) {
+  const request = store.index(indexName).openKeyCursor(IDBKeyRange.only(value));
+  request.onsuccess = () => {
+    const cursor = request.result;
+    if (!cursor) return;
+    store.delete(cursor.primaryKey);
+    onDelete();
+    cursor.continue();
+  };
 }
 
-/** Deletes one conversation together with all of its messages and media. */
+/** Deletes one conversation together with all of its messages and media atomically. */
 export async function deleteConversation(conversationId) {
   if (!conversationId) return { messages: 0, media: 0 };
   const db = await openDB();
-  const messages = await deleteByIndex(db, 'messages', 'conversationId', conversationId);
-  const media = await deleteByIndex(db, 'media', 'conversationId', conversationId);
-  await runTransactionOnDb(db, 'conversations', 'readwrite', (transaction) => {
+  return runTransactionOnDb(db, ['messages', 'media', 'conversations'], 'readwrite', (transaction) => {
+    const counts = { messages: 0, media: 0 };
+    deleteIndexRecords(transaction.objectStore('messages'), 'conversationId', conversationId, () => {
+      counts.messages += 1;
+    });
+    deleteIndexRecords(transaction.objectStore('media'), 'conversationId', conversationId, () => {
+      counts.media += 1;
+    });
     transaction.objectStore('conversations').delete(conversationId);
+    return counts;
   });
-  return { messages, media };
 }
 
 /** Removes the whole local database and resets the cached connection. */

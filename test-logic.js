@@ -495,6 +495,45 @@ test('batched media reads and data lifecycle helpers clean up local data', async
   await deleteTestDatabase();
 });
 
+test('deleteConversation rolls back messages, media, and metadata if any delete aborts', async () => {
+  const {
+    openDB, importConversations, getConversations, getMessages, getMediaMany, deleteConversation,
+  } = await import('./src/services/db.js');
+  await deleteTestDatabase();
+
+  await importConversations({
+    errors: [],
+    conversations: [{
+      id: 'atomic_del', folderName: 'atomic_del', title: 'Atomic Delete', participants,
+      messages: [message(8, 8, 'A', 'keep me')],
+      sourcePath: 'messages/inbox/atomic_del', messageCount: 1, lastTimestamp: localStamp(8, 8),
+      lastSyncedAt: null, source: 'zip',
+    }],
+    media: [
+      { conversationId: 'atomic_del', path: 'photos/one.jpg', blob: new Blob(['img']), mimeType: 'image/jpeg' },
+    ],
+  });
+
+  const db = await openDB();
+  const storePrototype = Object.getPrototypeOf(db.transaction('media', 'readonly').objectStore('media'));
+  const originalDelete = storePrototype.delete;
+  storePrototype.delete = function abortMediaDelete(key, ...args) {
+    const request = originalDelete.call(this, key, ...args);
+    if (this.name === 'media') this.transaction.abort();
+    return request;
+  };
+
+  try {
+    await assert.rejects(() => deleteConversation('atomic_del'));
+    assert.deepEqual((await getConversations()).map(({ id }) => id), ['atomic_del']);
+    assert.equal((await getMessages('atomic_del')).length, 1);
+    assert.equal((await getMediaMany('atomic_del', ['photos/one.jpg'])).size, 1);
+  } finally {
+    storePrototype.delete = originalDelete;
+    await deleteTestDatabase();
+  }
+});
+
 test('ZIP-only and recent sync timestamps produce the supplied status labels', async () => {
   const { getSyncStatusMeta } = await import('./src/services/db.js');
   assert.equal(typeof getSyncStatusMeta, 'function');
